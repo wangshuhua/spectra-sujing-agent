@@ -1,0 +1,59 @@
+[project]
+name = "spectra-sujing-agent"
+version = "0.1.0"
+description = "素镜 SPECTRA · 素材溯源与版权风险智能体（多模态分解 / 混合检索 / 知识图谱 / Agent / Bandit）"
+authors = [
+    {name = "spectra-team"}   # 公开仓库不放个人/企业邮箱（git 历史里的邮箱无法撤回）
+]
+readme = "README.md"
+requires-python = ">=3.11,<4.0"
+dependencies = [
+    # --- Web 服务层 ---
+    "fastapi>=0.115.2,<0.116.0",
+    "uvicorn>=0.34.0,<0.35.0",
+    "pydantic>=2.10.6,<3.0.0",
+    "pydantic-settings>=2.6.0,<3.0.0",
+    "python-dotenv>=1.1.0,<2.0.0",
+    "python-multipart>=0.0.20",
+    "sse-starlette>=2.0.0",
+    "jinja2>=3.1.0,<4.0.0",
+    # --- 事实账（PostgreSQL）+ ORM ---
+    "sqlalchemy>=2.0.39,<3.0.0",
+    "psycopg2-binary>=2.9.10,<3.0.0",
+    # --- 队列就绪指针 / 缓存 ---
+    "redis>=7.1.0,<8.0.0",
+    # --- HTTP 客户端（Hermes / LLM 网关 / MinerU / OpenSPG） ---
+    "httpx>=0.28.1,<0.29.0",
+    "requests>=2.32.3,<3.0.0",
+    # --- 向量账（Milvus 2.5.10 复用现网实例） ---
+    "pymilvus>=2.5.10,<3.0.0",
+    # --- 像素账（MinIO 对象存储） ---
+    "minio>=7.2.0,<8.0.0",
+    # --- 关系账（Neo4j 底层，OpenSPG 之外的直连读路径） ---
+    "neo4j>=5.25.0,<6.0.0",
+    # --- 图像处理（元素 RGBA / mask 合成、几何校验用） ---
+    "pillow>=11.0.0,<12.0.0",
+    "numpy>=1.26.0,<3.0.0",
+    # --- 调度（对账任务、sj-crops 7 天 GC） ---
+    "apscheduler>=3.11.0,<4.0.0",
+]
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+[[tool.poetry.source]]
+name = "mirrors"
+url = "https://pypi.tuna.tsinghua.edu.cn/simple/"
+priority = "primary"
+
+[tool.poetry]
+package-mode = false
+
+[tool.poetry.group.dev.dependencies]
+debugpy = "^1.8.14"
+pytest = "^8.3.0"
+
+# 本项目不作为可安装包，让 uv 不要做 editable 构建。
+[tool.uv]
+package = false

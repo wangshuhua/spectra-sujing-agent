@@ -1,0 +1,15 @@
+# 可选：真实多模态模型依赖。**本轮不安装**（权重不下达，用 stub 伪代码替代）。
+# 接入时逐服务安装到对应 GPU 节点（见 docs/部署形态.md 与技术方案 §9）：
+#   spectra-decompose 节点: torch + grounding-dino + segment-anything-2 + peopleserif
+#   spectra-embed      节点: torch + open_clip_torch + dinov2(reg) + FlagEmbedding(bge-m3)
+#   spectra-loftr      节点: torch + kornia(EfficientLoFTR)
+#   OCR:               paddleocr>=2.7 (PP-OCRv5) 或 rapidocr-onnxruntime（CPU 兜底）
+torch>=2.3.0
+torchvision>=0.18.0
+open_clip_torch>=2.24.0
+# groundingdino-py>=0.4.0        # Grounding DINO 1.5
+# segment-anything-2>=1.0        # SAM 2 hiera-base-plus
+# paddleocr>=2.7.0               # PP-OCRv5
+# rapidocr-onnxruntime>=1.3.0    # CPU 兜底 OCR
+# FlagEmbedding>=1.2.10          # bge-m3（1024d，稀疏+稠密）
+# kornia>=0.7.2                  # EfficientLoFTR

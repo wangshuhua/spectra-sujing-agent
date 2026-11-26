@@ -1,0 +1,30 @@
+# ===========================================================================
+# 运行期产物 / 环境私有信息 —— 一律不进仓（公开仓库：进过一次就永久在历史里）
+# ===========================================================================
+
+# ---- 解释器与缓存 ----
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+.DS_Store
+
+# ---- 环境与密钥：所有 .env* 都不进仓，只保留 .env.example 模板 ----
+# 纪律：地址/账号/密钥只存在于 .env.<env>，代码里永远读不到硬编码值（R3/R4/R5 同源要求）
+.env
+.env.*
+!.env.example
+
+# ---- 日志与运行期数据（mock 对象存储/向量库、开发库、冒烟产物）----
+logs/
+files/
+!files/.gitkeep
+
+# ---- IDE ----
+# .idea/ 与 .run/ 按团队习惯进仓（与 secai_hr_manager_agent 一致），
+# 但 workspace.xml 是逐人逐时变化的窗口状态，不进仓
+.idea/workspace.xml
+.idea/tasks.xml
+.idea/usage.statistics.xml
+.idea/dictionaries/

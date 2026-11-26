@@ -1,0 +1,333 @@
+"""向量账 · Milvus 网关（§5.2）。
+
+三种运行形态，接口一致：
+1. 真连（`MILVUS_URI`/`MILVUS_HOST` 已配且可达）→ pymilvus MilvusClient；
+2. **pgvector 兜底**（`VECTOR_BACKEND=pgvector`）→ 走 PG 的向量表，省一个组件（≤100 万条可用）；
+3. 本地 mock（默认）→ numpy 暴力 cosine，向量落 `files/milvus_mock/*.npz`。
+
+未配就不连外网、import 不报错（用户要求：连通性后议）。mock 也**真存向量、真算 cosine**，
+这样"双路召回 + RRF + 灰色带"这些算法逻辑真的在被测试，只有底层索引是假的。
+"""
+from __future__ import annotations
+
+import logging
+import threading
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence
+
+import numpy as np
+
+from config import (
+    MILVUS_DB,
+    MILVUS_HOST,
+    MILVUS_MOCK_DIR,
+    MILVUS_PORT,
+    MILVUS_TOKEN,
+    MILVUS_URI,
+    VECTOR_BACKEND,
+    VECTOR_DIM,
+    VECTOR_METRIC,
+)
+from core.schema.milvus_collections import COLLECTIONS, INDEX_PARAMS, SEARCH_PARAMS
+
+logger = logging.getLogger(__name__)
+
+
+class VectorGateway:
+    """统一向量读写：upsert / search / delete / count。"""
+
+    def __init__(self) -> None:
+        self.backend = VECTOR_BACKEND          # milvus | pgvector | mock
+        self._lock = threading.RLock()
+        self._mock: Dict[str, Dict[str, np.ndarray]] = {c: {} for c in COLLECTIONS}
+        self._mock_meta: Dict[str, Dict[str, dict]] = {c: {} for c in COLLECTIONS}
+        self._client = None
+        self.mock_root = Path(MILVUS_MOCK_DIR)
+
+        if self.backend == "milvus":
+            self._connect_milvus()
+        elif self.backend == "pgvector":
+            logger.info("向量账 = pgvector 兜底（1024d + hnsw 索引，建表见 sql/002_pgvector.sql）")
+        else:
+            self.mock_root.mkdir(parents=True, exist_ok=True)
+            self._load_mock()
+            logger.info("向量账 = 本地 mock（numpy cosine，%s）", self.mock_root)
+        logger.info(
+            "向量契约：dim=%d metric=%s index=%s M=%s efConstruction=%s search_ef=%s",
+            VECTOR_DIM, VECTOR_METRIC, INDEX_PARAMS["index_type"],
+            INDEX_PARAMS["params"]["M"], INDEX_PARAMS["params"]["efConstruction"],
+            SEARCH_PARAMS["params"]["ef"],
+        )
+
+    # ------------------------------------------------------------------
+    def _connect_milvus(self) -> None:
+        try:
+            from pymilvus import MilvusClient
+
+            uri = MILVUS_URI or f"http://{MILVUS_HOST}:{MILVUS_PORT}"
+            self._client = MilvusClient(uri=uri, token=MILVUS_TOKEN or None, db_name=MILVUS_DB)
+            existing = set(self._client.list_collections())
+            for name, spec in COLLECTIONS.items():
+                if name not in existing:
+                    self._create_collection(name, spec)
+            for name in COLLECTIONS:
+                self._client.load_collection(name)
+            logger.info("Milvus 已连接：%s db=%s collections=%s", uri, MILVUS_DB, sorted(existing | set(COLLECTIONS)))
+        except Exception as exc:
+            logger.warning("Milvus 连接失败(%s) → 降级本地 mock。现网实例可达后再切回 MILVUS_URI。", exc)
+            self.backend = "mock"
+            self._client = None
+            self.mock_root.mkdir(parents=True, exist_ok=True)
+
+    def _create_collection(self, name: str, spec: dict) -> None:
+        from pymilvus import DataType
+
+        schema = self._client.create_schema(auto_id=False, enable_dynamic_field=True)
+        for f in spec["fields"]:
+            dtype = getattr(DataType, f["dtype"], DataType.VARCHAR)
+            if dtype == DataType.FLOAT_VECTOR:
+                schema.add_field(f["name"], dtype, dim=VECTOR_DIM, description=f.get("description", ""))
+            elif dtype == DataType.VARCHAR:
+                schema.add_field(
+                    f["name"], dtype, max_length=f.get("max_length", 128),
+                    is_primary=bool(f.get("is_primary")), description=f.get("description", ""),
+                )
+            else:
+                schema.add_field(f["name"], dtype)
+        index_params = self._client.prepare_index_params()
+        index_params.add_index(
+            field_name="emb", index_type=INDEX_PARAMS["index_type"],
+            metric_type=INDEX_PARAMS["metric_type"], params=INDEX_PARAMS["params"],
+        )
+        self._client.create_collection(name, schema=schema, index_params=index_params,
+                                       partition_key_field=(spec.get("partition_keys") or [None])[0])
+        logger.info("已建 collection：%s（%s）", name, spec["note"])
+
+    # ------------------------------------------------------------------
+    def upsert(self, collection: str, pk: str, vector: Sequence[float], meta: Optional[dict] = None) -> str:
+        vec = np.asarray(vector, dtype="float32")
+        if vec.shape[0] != VECTOR_DIM:
+            raise ValueError(f"{collection} 向量维度 {vec.shape[0]} != {VECTOR_DIM}（维度锁死，R8）")
+        vec = _normalize(vec)
+        meta = dict(meta or {})
+        with self._lock:
+            if self._client is not None:
+                row = {"emb": vec.tolist(), **_milvus_row_fields(collection, pk, meta)}
+                self._client.upsert(collection_name=collection, data=[row])
+            elif self.backend == "pgvector":
+                _pgvector_upsert(collection, pk, vec, meta)
+            else:
+                self._mock[collection][pk] = vec
+                self._mock_meta[collection][pk] = meta
+        return pk
+
+    def search(self, collection: str, vector: Sequence[float], top_k: int = 20,
+               expr: str = "", filter_fn=None) -> List[dict]:
+        """COSINE 检索；`expr` 为 Milvus 标量过滤表达式（mock 下用 filter_fn 兜底）。"""
+        vec = _normalize(np.asarray(vector, dtype="float32"))
+        with self._lock:
+            if self._client is not None:
+                res = self._client.search(
+                    collection_name=collection, data=[vec.tolist()], limit=top_k,
+                    filter=expr or "", search_params=SEARCH_PARAMS, output_fields=["*"],
+                )
+                hits = res[0] if res else []
+                return [
+                    {"id": h["id"], "score": float(h["distance"]),
+                     "meta": {k: v for k, v in (h.get("entity") or {}).items() if k != "emb"}}
+                    for h in hits
+                ]
+            if self.backend == "pgvector":
+                return _pgvector_search(collection, vec, top_k, expr)
+            store = self._mock[collection]
+            metas = self._mock_meta[collection]
+            items = [(pk, v) for pk, v in store.items() if filter_fn is None or filter_fn(metas.get(pk, {}))]
+            if not items:
+                return []
+            pks = [p for p, _ in items]
+            mat = np.stack([v for _, v in items])
+            sims = mat @ vec                       # 归一化向量点积 = COSINE
+            order = np.argsort(-sims)[:top_k]
+            return [
+                {"id": pks[i], "score": float(sims[i]), "meta": metas.get(pks[i], {})}
+                for i in order
+            ]
+
+    def delete(self, collection: str, pk: str) -> None:
+        with self._lock:
+            if self._client is not None:
+                self._client.delete(collection_name=collection, filter=f'{_pk_name(collection)} == "{pk}"')
+            elif self.backend == "pgvector":
+                _pgvector_delete(collection, pk)
+            else:
+                self._mock[collection].pop(pk, None)
+                self._mock_meta[collection].pop(pk, None)
+
+    def count(self, collection: str) -> int:
+        with self._lock:
+            if self._client is not None:
+                try:
+                    return int(self._client.get_collection_stats(collection).get("row_count", 0))
+                except Exception:
+                    return -1
+            if self.backend == "pgvector":
+                return _pgvector_count(collection)
+            return len(self._mock[collection])
+
+    def reconcile(self) -> Dict[str, int]:
+        """每日对账：Milvus 计数 vs PG 期望（现网出现过 collections=0 空实例，"真写入了吗"必须可核对）。"""
+        return {c: self.count(c) for c in COLLECTIONS}
+
+    # -- mock 持久化 ----------------------------------------------------
+    def save_mock(self) -> None:
+        if self.backend != "mock":
+            return
+        self.mock_root.mkdir(parents=True, exist_ok=True)
+        for coll, store in self._mock.items():
+            if not store:
+                continue
+            np.savez_compressed(
+                self.mock_root / f"{coll}.npz",
+                pks=np.array(list(store.keys()), dtype=object),
+                vecs=np.stack(list(store.values())),
+            )
+
+    def _load_mock(self) -> None:
+        for coll in COLLECTIONS:
+            fp = self.mock_root / f"{coll}.npz"
+            if not fp.exists():
+                continue
+            try:
+                with np.load(fp, allow_pickle=True) as data:
+                    pks, vecs = list(data["pks"]), data["vecs"]
+                for pk, v in zip(pks, vecs):
+                    self._mock[coll][str(pk)] = v
+                logger.info("载入 mock 向量：%s %d 条", coll, len(pks))
+            except Exception as exc:
+                logger.warning("mock 向量载入失败 %s: %s", fp, exc)
+
+    def status(self) -> dict:
+        return {
+            "backend": self.backend,
+            "dim": VECTOR_DIM,
+            "metric": VECTOR_METRIC,
+            "collections": {c: self.count(c) for c in COLLECTIONS},
+        }
+
+
+# ----------------------------------------------------------------------
+def _normalize(v: np.ndarray) -> np.ndarray:
+    n = float(np.linalg.norm(v))
+    return v if n == 0 else (v / n).astype("float32")
+
+
+def _pk_name(collection: str) -> str:
+    return str(COLLECTIONS[collection]["pk"])
+
+
+def _milvus_row_fields(collection: str, pk: str, meta: dict) -> dict:
+    """只放 schema 声明过的标量，业务详情永远查 PG（§5.5）。"""
+    allowed = {f["name"] for f in COLLECTIONS[collection]["fields"]}
+    row = {_pk_name(collection): pk}
+    for k, v in meta.items():
+        if k in allowed and k != "emb":
+            row[k] = v
+    return row
+
+
+# pgvector 兜底（≤100 万条完全可用，省一个组件）
+def _pg_vector_str(vec: np.ndarray) -> str:
+    return "[" + ",".join(f"{x:.6f}" for x in vec.tolist()) + "]"
+
+
+def _pgvector_upsert(collection: str, pk: str, vec: np.ndarray, meta: dict) -> None:
+    from sqlalchemy import text
+
+    from database import NoFilterSession
+
+    s = NoFilterSession()
+    try:
+        s.execute(
+            text(
+                "INSERT INTO element_vector(collection,pk,emb,meta) VALUES(:c,:p,CAST(:e AS vector),CAST(:m AS jsonb)) "
+                "ON CONFLICT (collection,pk) DO UPDATE SET emb=EXCLUDED.emb, meta=EXCLUDED.meta"
+            ),
+            {"c": collection, "p": pk, "e": _pg_vector_str(vec), "m": _json(meta)},
+        )
+        s.commit()
+    except Exception as exc:
+        s.rollback()
+        logger.warning("pgvector upsert 失败（未建扩展/表？见 sql/002_pgvector.sql）：%s", exc)
+    finally:
+        s.close()
+
+
+def _pgvector_search(collection: str, vec: np.ndarray, top_k: int, expr: str) -> List[dict]:
+    from sqlalchemy import text
+
+    from database import NoFilterSession
+
+    s = NoFilterSession()
+    try:
+        rows = s.execute(
+            text(
+                "SELECT pk, 1 - (emb <=> CAST(:e AS vector)) AS score, meta::text AS meta "
+                "FROM element_vector WHERE collection=:c ORDER BY emb <=> CAST(:e AS vector) LIMIT :k"
+            ),
+            {"e": _pg_vector_str(vec), "c": collection, "k": top_k},
+        ).fetchall()
+        import json
+
+        return [{"id": r[0], "score": float(r[1]), "meta": json.loads(r[2] or "{}")} for r in rows]
+    except Exception as exc:
+        logger.warning("pgvector search 失败：%s", exc)
+        return []
+    finally:
+        s.close()
+
+
+def _pgvector_delete(collection: str, pk: str) -> None:
+    from sqlalchemy import text
+
+    from database import NoFilterSession
+
+    s = NoFilterSession()
+    try:
+        s.execute(text("DELETE FROM element_vector WHERE collection=:c AND pk=:p"), {"c": collection, "p": pk})
+        s.commit()
+    except Exception:
+        s.rollback()
+    finally:
+        s.close()
+
+
+def _pgvector_count(collection: str) -> int:
+    from sqlalchemy import text
+
+    from database import NoFilterSession
+
+    s = NoFilterSession()
+    try:
+        return int(s.execute(
+            text("SELECT count(*) FROM element_vector WHERE collection=:c"), {"c": collection}
+        ).scalar() or 0)
+    except Exception:
+        return -1
+    finally:
+        s.close()
+
+
+def _json(obj) -> str:
+    import json
+
+    return json.dumps(obj, ensure_ascii=False, default=str)
+
+
+_gateway: Optional[VectorGateway] = None
+
+
+def vector_gateway() -> VectorGateway:
+    global _gateway
+    if _gateway is None:
+        _gateway = VectorGateway()
+    return _gateway
