@@ -214,9 +214,18 @@ AGENT_ENGINE = _s("AGENT_ENGINE", "langgraph").lower()
 HERMES_API_BASE = _s("HERMES_API_BASE").rstrip("/")       # 留空 = 不启用 Hermes
 HERMES_API_BASES_RAW = _s("HERMES_API_BASES")             # 逗号分隔多节点，优先于单节点
 HERMES_NODE_COOLDOWN = _i("HERMES_NODE_COOLDOWN", 60)     # 失败节点冷却秒数
-HERMES_PROFILE = _s("HERMES_PROFILE", "spectra_retrieval_agent")  # profile 才是智能体
+HERMES_PROFILE = _s("HERMES_PROFILE", "hermes-agent")  # 智能体身份（gateway 形态下 = model 字段）
 HERMES_TASK_TIMEOUT = _i("HERMES_TASK_TIMEOUT", 1800)
 HERMES_READ_STALL_TIMEOUT = _i("HERMES_READ_STALL_TIMEOUT", 300)
+# Hermes 有两种部署形态，协议完全不同（11-30 在 153 实测校准）：
+#   gateway  : OpenAI 兼容网关。POST {base}/v1/chat/completions + Bearer，SSE 用 stream=true
+#              → 153 现网 /root/sw/hermes-spectra 即此形态（agent v0.22.5，8642 端口）
+#   session  : 三段式 WebUI BFF。/api/session/new → /api/chat/start → /api/chat/stream
+#              + cookie hermes_profile=<profile>，profile 才是智能体
+# 留空 = auto：先探 /health（gateway 特征），再退到 /api/profiles。
+HERMES_MODE = _s("HERMES_MODE", "auto").lower()
+HERMES_API_KEY = _s("HERMES_API_KEY")          # gateway 形态的 Bearer = API_SERVER_KEY
+HERMES_HEALTH_PATH = _s("HERMES_HEALTH_PATH", "/health")
 
 # Agent 四条护栏（§4.2，与方案板 b5 / D1 深色面板口径一致）
 AGENT_MAX_ROUNDS_PER_ELEMENT = _i("AGENT_MAX_ROUNDS_PER_ELEMENT", 3)

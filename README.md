@@ -62,7 +62,7 @@ curl -s localhost:8020/spectra-sujing-agent/healthz | python3 -m json.tool   # �
 | `core/storage/` | §5 §9 | MinIO/Milvus/OpenSPG/Neo4j/词账/LLM 网关/MinerU 适配 | 每个网关都有 `status()`，无后端时优雅降级 |
 | `api/` | §9 | 45 条路由，统一外壳 `{isSuccess,data,errorMessage}` | 失败必须显式 false + `stage`；404/405 同外壳 |
 | `sql/` | §5.4 | 事实账 8 表 + pgvector + 图谱边表 | `evidence` 每列可落 CSV 某一列 |
-| `scripts/` | §10 | 01 造样本 ZIP / 02 端到端冒烟 / 03 模型自检 / 04 种子池 | C1–C9、M1–M11 全是硬断言 |
+| `scripts/` | §10 | 01 造样本 ZIP / 02 端到端冒烟 / 03 模型自检 / 04 种子池 / 05 PG 图库 / 06 Hermes 真节点冒烟 | C1–C9、M1–M11 全是硬断言 |
 | `docs/` | §9 §10 §11 | 部署形态 / OpenSPG 建模 / Neo4j 权限 / 分阶段 / 风险登记 | 现网实测值与待确认事项都在里面 |
 
 规格书原文（需求与验收同源）：`/Users/wangshuhua/Downloads/output/视频制作/00_需求与验收/`
@@ -100,7 +100,15 @@ spectra_sujing_agent/
 
 Agent 侧另有护栏契约：**≤3 轮 / 单张 ≤15s / 六工具闭集 / 全程 `agent_trace` 留痕 /
 超时或预算耗尽转人工，不硬撑出结论**。三级运行时：默认 `langgraph` →
-配了 `HERMES_API_BASE` 才走 `hermes` → 显式禁用则转人工（**不默认指向 99**，R2）。
+配了 `HERMES_API_BASE` 才走 `hermes` → 显式禁用则转人工（**不默认指向任何节点**，R2）。
+
+Hermes 客户端**双形态自适应**（`HERMES_MODE=gateway|session|auto`）：
+`gateway` = OpenAI 兼容网关（`POST /v1/chat/completions` + Bearer，`model` 填 profile；
+`auto` 用 `/health` 的 `platform` 字段探测）；`session` = 三段式 WebUI BFF
+（`session/new → chat/start → chat/stream` + cookie）。两形态对上同一套
+`submit_task/query_task/is_finished/wait_task` 契约，编排层零改动。
+`HERMES_PROFILE` 必须取自 `GET /v1/models`，凭猜填会被上游 403。
+真节点冒烟：`HERMES_LIVE_KEY=... .venv/bin/python scripts/06_smoke_hermes_live.py`。
 
 ## 已知限制（诚实清单，非 bug）
 
@@ -117,7 +125,7 @@ Agent 侧另有护栏契约：**≤3 轮 / 单张 ≤15s / 六工具闭集 / 全
 ## 接现网时要先看三件事
 
 1. `docs/Neo4j权限.md` —— 应用账号**不要用** `neo4j` 超级账号；API 侧默认只读。
-2. `docs/部署形态.md` §4 —— 现网实测水位表（Milvus 需鉴权、Hermes 99 曾不可达、MinerU 只有 `/v1/parse/jobs`、图库反查 403）。
+2. `docs/部署形态.md` §4 / §4.5 / §4.6 —— 现网实测水位表（Milvus 需鉴权、MinerU 只有 `/v1/parse/jobs`、图库反查 403）、镜像与权重拉取通道、Hermes 部署形态与 4 个坑。
 3. `docs/风险登记.md` —— R1–R10 每条都标了"代码里哪一行在防它"和"还剩什么必须人来关"。
 
 ## 与参考工程的关系

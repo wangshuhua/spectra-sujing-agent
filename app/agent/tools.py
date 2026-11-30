@@ -167,7 +167,12 @@ def hermes_skill_manifest() -> Dict[str, Any]:
     """生成 Hermes profile 的 skills 注册清单（部署时喂给 profile `spectra_retrieval_agent`）。"""
     return {
         "profile": "spectra_retrieval_agent",
-        "engine_contract": "session/new → chat/start → chat/stream(SSE)，cookie hermes_profile",
+        # 两种部署形态都能吃：网关形态(153)= OpenAI 兼容 /v1/chat/completions + Bearer；
+        # 三段式形态(46/99)= session/new → chat/start → chat/stream(SSE) + cookie hermes_profile
+        "engine_contract": "gateway: POST /v1/chat/completions(Bearer, model=profile) | "
+                           "session: session/new → chat/start → chat/stream(SSE)，cookie hermes_profile",
+        "tools_delivery": "本轮 profile 未注册 native tools → 工具以闭集 JSON 决策下发"
+                          "（见 orchestrator.HERMES_PROMPT_TPL），服务端仍需暴露 /agent/tools/*",
         "skills": [
             {"name": name, "http": f"POST /agent/tools/{name}", "json_schema": schema}
             for name, schema in TOOL_SCHEMAS.items()

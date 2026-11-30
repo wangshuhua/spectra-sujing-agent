@@ -194,20 +194,24 @@ def _run_hermes(layer: ElementLayer, result: RetrievalResult, budget: int, start
             geo=best.geo_inlier_ratio, matches=best.feat_matches, round_no=round_no, budget=budget,
             tools=", ".join(TOOL_NAMES))
         submit = htc.submit_task(prompt, user_id=layer.element_id)
-        finished, info, reply = htc.wait_task(submit["task_id"], total_timeout=AGENT_MAX_SECONDS_PER_IMAGE)
+        finished, info, reply = htc.wait_task(submit["task_id"],
+                                              total_timeout=AGENT_MAX_SECONDS_PER_IMAGE)
+        # 台账里区分两种形态：出问题时能一眼看出连的是网关还是三段式 BFF
+        engine_tag = "hermes-%s" % submit.get("mode") if submit.get("mode") else "hermes"
         decision = _parse_decision(reply) if finished and reply else {}
         tool_name = decision.get("tool") if decision.get("tool") in TOOL_NAMES else _POLICY[round_no % len(_POLICY)][0]
         args = decision.get("args") or {}
-        observed = call_tool(tool_name, layer, engine="hermes", run_id=run_id,
+        observed = call_tool(tool_name, layer, engine=engine_tag, run_id=run_id,
                             round_no=round_no, **args)
         judgement = decision.get("judgement") or _judge(tool_name, observed)
         write_trace({"element_id": layer.element_id, "round": round_no, "tool": tool_name,
                      "input": args, "observed": observed, "judgement": judgement,
-                     "engine": "hermes", "run_id": run_id})
+                     "engine": engine_tag, "run_id": run_id})
         best.rationale = best.rationale + f"｜Hermes 第{round_no}轮 {tool_name}：{judgement}"
         best.trace.setdefault("agent_rounds", []).append(
-            {"round": round_no, "tool": tool_name, "judgement": judgement, "engine": "hermes",
-             "hermes_session_id": (info.get("result") or {}).get("hermes_session_id", "")})
+            {"round": round_no, "tool": tool_name, "judgement": judgement, "engine": engine_tag,
+             "hermes_session_id": (info.get("result") or {}).get("hermes_session_id", ""),
+             "mode": (info.get("result") or {}).get("mode", "")})
         if "可修复" in judgement:
             continue
         break

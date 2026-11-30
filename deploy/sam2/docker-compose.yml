@@ -1,0 +1,42 @@
+# spectra-sam —— 关键局部功能点验证：图像分割（SAM 2 真实权重 + A100）
+#
+# 启动：GPU_DEVICE=3 docker compose up -d --build
+# 端口：8090（避开现网已占用的 80/443/3306/6380/9000/9380/1200/8887/13306/9621/18990/18996/28000/28001）
+services:
+  spectra-sam:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        BASE: ${BASE_IMAGE:-yolo26-ultralytics:latest}
+    image: spectra-sam:sam2-real
+    container_name: spectra-sam
+    restart: unless-stopped
+    ports:
+      - "${HOST_PORT:-8090}:8090"
+    environment:
+      DEVICE: cuda
+      SAM2_CKPT: /app/weights/sam2_hiera_base_plus.pt
+      SAM2_CFG: sam2_hiera_b+.yaml
+      MODEL_ID: sam2_hiera_base_plus
+      OUT_DIR: /app/out
+      MIN_MASK_AREA_RATIO: "0.0005"
+    volumes:
+      - ./weights:/app/weights:ro
+      - ./out:/app/out
+      - ./images:/app/images:ro
+      - ./data:/app/data:ro
+      - ./verify_segmentation.py:/app/verify_segmentation.py:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${GPU_DEVICE:-3}"]
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8090/readyz', timeout=20)"]
+      interval: 30s
+      timeout: 30s
+      retries: 5
+      start_period: 90s

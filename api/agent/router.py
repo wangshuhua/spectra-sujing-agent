@@ -171,14 +171,35 @@ async def hermes_probe(prompt: str = Body(default="ping", embed=True),
         return require(False, "HERMES_API_BASE(S) 未配置 → Hermes 未启用（这是配置缺失，不是故障）")
     try:
         submitted = hermes.submit_task(prompt)
-        info = hermes.wait_task(submitted["task_id"], total_timeout=timeout)
+        info = hermes.wait_task(submitted["task_id"], total_timeout=timeout, with_session=True)
     except hermes.HermesTaskError as exc:
         return fail_response(f"Hermes 不可用：{exc}", stage="hermes")
     except Exception as exc:      # noqa: BLE001
         logger.exception("Hermes 探活异常")
         return fail_response(f"Hermes 探活异常：{exc}", stage="hermes")
-    ok, last, *_ = info if isinstance(info, tuple) else (False, info)
+    ok, last, reply = info[:3]
+    # 探活看的是"真回答"，不是"有没有回复"：网关会把上游报错也回成一条正常消息
+    error = (last.get("result") or {}).get("error") or ""
     return ok_response({"task_id": submitted["task_id"], "profile": submitted["agent_id"],
-                        "base": submitted["base"], "finished": bool(ok),
-                        "reply_head": str(last)[:500],
-                        "contract": "POST /api/session/new → POST /api/chat/start → GET /api/chat/stream(SSE)"})
+                        "base": submitted["base"], "mode": submitted.get("mode", ""),
+                        "finished": bool(ok), "healthy": bool(ok and reply and not error),
+                        "reply_head": (reply or str(last))[:500], "error": error[:300],
+                        "usage": (last.get("result") or {}).get("usage") or {},
+                        "contract": {
+                            "gateway": "GET /health → POST /v1/chat/completions(Bearer, stream=true)",
+                            "session": "POST /api/session/new → POST /api/chat/start "
+                                       "→ GET /api/chat/stream(SSE)"}})
+
+
+@router.get("/hermes/profiles", summary="列出各节点可用的智能体身份（校准 HERMES_PROFILE）")
+async def hermes_profiles():
+    """别凭猜填 model 名：现网踩过 `GLM-4.6` 这种"看着像"的名字被网关 403。"""
+    if not hermes_enabled():
+        return require(False, "HERMES_API_BASE(S) 未配置 → Hermes 未启用（配置缺失，不是故障）")
+    out = {}
+    for base in hermes._configured_bases():
+        try:
+            out[base] = {"mode": hermes.resolve_mode(base), "profiles": hermes.list_profiles(base)}
+        except Exception as exc:  # noqa: BLE001
+            out[base] = {"mode": hermes.resolve_mode(base), "error": str(exc)[:200]}
+    return ok_response({"configured_profile": HERMES_PROFILE, "nodes": out})

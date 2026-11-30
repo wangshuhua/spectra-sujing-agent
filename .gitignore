@@ -28,3 +28,9 @@ files/
 .idea/tasks.xml
 .idea/usage.statistics.xml
 .idea/dictionaries/
+
+# ---- SAM 验证产物：mask PNG 与 verify_report 每次重跑都变，不进仓（源图 images/ 要进）----
+deploy/sam2/data/
+deploy/sam2/verify_report.json
+
+.idea/

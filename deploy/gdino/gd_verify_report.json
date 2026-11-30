@@ -1,0 +1,169 @@
+{
+  "rows": [
+    {
+      "gate": "G1",
+      "target": "stripe#0",
+      "caption": "stripe .",
+      "det_box": [
+        179.5,
+        298.3,
+        470.9,
+        454.1
+      ],
+      "det_score": 0.6598,
+      "box_iou_vs_gt": 0.98,
+      "box_iou_vs_other_part": 0.4114,
+      "second_best_iou": 0.536,
+      "threshold": 0.6,
+      "pass": true
+    },
+    {
+      "gate": "G1",
+      "target": "stripe#1",
+      "caption": "stripe .",
+      "det_box": [
+        179.1,
+        362.5,
+        471.0,
+        518.1
+      ],
+      "det_score": 0.5851,
+      "box_iou_vs_gt": 0.9803,
+      "box_iou_vs_other_part": 0.414,
+      "second_best_iou": 0.536,
+      "threshold": 0.6,
+      "pass": true
+    },
+    {
+      "gate": "G1",
+      "target": "stripe#2",
+      "caption": "stripe .",
+      "det_box": [
+        179.4,
+        427.0,
+        470.9,
+        581.6
+      ],
+      "det_score": 0.6369,
+      "box_iou_vs_gt": 0.9873,
+      "box_iou_vs_other_part": 0.4129,
+      "second_best_iou": 0.5306,
+      "threshold": 0.6,
+      "pass": true
+    },
+    {
+      "gate": "G2",
+      "target": "stripe#0",
+      "sam_box": [
+        179.5,
+        298.3,
+        470.9,
+        454.1
+      ],
+      "mask_iou_vs_gt_part": 0.9857,
+      "mask_iou_largest_cc": 0.9912,
+      "largest_cc_px": 12593,
+      "mask_stray_ratio": 0.0131,
+      "mask_iou_vs_other_part_max": 0.0,
+      "mask_conf": 0.9844,
+      "cost_ms": 14,
+      "threshold": 0.85,
+      "threshold_stray": 0.15,
+      "pass": true
+    },
+    {
+      "gate": "G2",
+      "target": "stripe#1",
+      "sam_box": [
+        179.1,
+        362.5,
+        471.0,
+        518.1
+      ],
+      "mask_iou_vs_gt_part": 0.8216,
+      "mask_iou_largest_cc": 0.9841,
+      "largest_cc_px": 12615,
+      "mask_stray_ratio": 0.1757,
+      "mask_iou_vs_other_part_max": 0.0,
+      "mask_conf": 0.9805,
+      "cost_ms": 14,
+      "threshold": 0.85,
+      "threshold_stray": 0.15,
+      "pass": false
+    },
+    {
+      "gate": "G2",
+      "target": "stripe#2",
+      "sam_box": [
+        179.4,
+        427.0,
+        470.9,
+        581.6
+      ],
+      "mask_iou_vs_gt_part": 0.9832,
+      "mask_iou_largest_cc": 0.9855,
+      "largest_cc_px": 12678,
+      "mask_stray_ratio": 0.0161,
+      "mask_iou_vs_other_part_max": 0.0,
+      "mask_conf": 0.9844,
+      "cost_ms": 9,
+      "threshold": 0.85,
+      "threshold_stray": 0.15,
+      "pass": true
+    },
+    {
+      "gate": "G4",
+      "target": "stripe#0",
+      "mask_iou_largest_cc": 0.9912,
+      "mask_stray_ratio": 0.0093,
+      "mask_iou_vs_other_part_max": 0.0008,
+      "mask_px": 12614,
+      "threshold": 0.85,
+      "threshold_stray": 0.15,
+      "pass": true
+    },
+    {
+      "gate": "G4",
+      "target": "stripe#1",
+      "mask_iou_largest_cc": 0.9841,
+      "mask_stray_ratio": 0.034,
+      "mask_iou_vs_other_part_max": 0.0114,
+      "mask_px": 12902,
+      "threshold": 0.85,
+      "threshold_stray": 0.15,
+      "pass": true
+    },
+    {
+      "gate": "G4",
+      "target": "stripe#2",
+      "mask_iou_largest_cc": 0.9855,
+      "mask_stray_ratio": 0.0155,
+      "mask_iou_vs_other_part_max": 0.0009,
+      "mask_px": 12700,
+      "threshold": 0.85,
+      "threshold_stray": 0.15,
+      "pass": true
+    }
+  ],
+  "g1_pass": true,
+  "g2_pass": false,
+  "g4_pass": true,
+  "delivery_gate": "G4",
+  "notes": [
+    "G2 的污染属 prompt AABB 重叠带归属问题，已由 G4 用顺序先验仲裁处置；交付口径取 G4"
+  ],
+  "pass": true,
+  "thresholds": {
+    "det_box_iou": 0.6,
+    "mask_iou": 0.85,
+    "mask_stray_ratio": 0.15,
+    "mask_iou_scope": "largest_connected_component",
+    "mask_iou_whole_scope_retained": true,
+    "n_parts": 3
+  },
+  "geometry": {
+    "thickness_px": 44,
+    "step_px": 64,
+    "gap_px": 20
+  }
+}

@@ -1,0 +1,52 @@
+# 开放词汇检测（⑦）。端口 8091；8090 已给 spectra-sam。
+# 启动：GD_PORT=8091 GPU_DEVICE=3 docker compose up -d --build
+# 需要宿主已存在 spectra-sam:sam2-real 与 spectra-sam 服务（GD 的部件框要喂给 SAM2）
+services:
+  spectra-gdino:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        BASE: ${BASE_IMAGE:-spectra-sam:sam2-real}
+    image: spectra-gdino:gdino-swint-ogc
+    container_name: spectra-gdino
+    restart: unless-stopped
+    ports:
+      - "${GD_PORT:-8091}:8091"
+    # GD→SAM 跨 compose 通路：spectra-sam / spectra-gdino 各自建了一张隔离 bridge
+    # 网络（192.168.32.x / 192.168.64.x），互不可达；宿主 172.17.0.1 也摸不到
+    # 未映射端口的容器。这里显式把本容器挂进 sam 的网络，用容器名解析，
+    # 不再依赖 docker0 网关 IP（该假设已被实测推翻）。
+    networks:
+      - default
+      - samnet
+    environment:
+      DEVICE: cuda
+      GD_PORT: "${GD_PORT:-8091}"
+      SAM_ENDPOINT: ${SAM_ENDPOINT:-http://spectra-sam:8090}
+    volumes:
+      # 权重只读挂载（不进镜像层）
+      - ./weights:/work/weights:ro
+      - ./official/bert-base-uncased/pytorch_model.bin:/work/bert-base-uncased/pytorch_model.bin:ro
+      - ./out:/work/out
+      # GD→SAM 链路验证需要把 mask 落到 spectra-sam 的 /app/out（宿主同一挂载），
+      # 所以这里必须与 spectra-sam 共享 out 目录，而不是各存各的。
+      - ${SAM_OUT:-/root/sw/spectra-sam/out}:/work/sam_out
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${GPU_DEVICE:-3}"]
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8091/readyz', timeout=30)"]
+      interval: 30s
+      timeout: 40s
+      retries: 5
+      start_period: 120s
+
+networks:
+  samnet:
+    name: spectra-sam_default
+    external: true
