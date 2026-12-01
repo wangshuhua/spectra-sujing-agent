@@ -115,6 +115,55 @@ def _candidate_thumb_url(row) -> str:
     return "/ui/thumb?key=" + quote(key, safe="")
 
 
+def _best_source_pics(rows: List[Dict[str, Any]], element_id: str) -> Dict[str, Dict[str, Any]]:
+    """source_key → 该来源的代表图（同一来源被多条证据命中时取分数最高的那张）。
+
+    入参用**证据列表已经算好的 dict 行**，不重新查库：保证图谱中环显示的品牌图
+    与下面证据列表里显示的是同一张，不会出现"列表有图、图谱没图"的割裂。
+    """
+    from app.graph.writer import _source_key
+
+    best: Dict[str, Dict[str, Any]] = {}
+    brand_best: Dict[str, Dict[str, Any]] = {}
+    for r in rows:
+        if r.get("element_id") != element_id:
+            continue
+        url = r.get("candidate_thumb_url") or ""
+        if not url:
+            continue
+        brand = str(r.get("candidate_brand") or "")
+        pic = {"url": url, "brand": brand, "domain": r.get("domain") or "",
+               "score": float(r.get("final_score") or 0)}
+        skey = _source_key(r.get("source_url") or "", r.get("domain") or "")
+        if pic["score"] >= float(best.get(skey, {}).get("score", -1.0)):
+            best[skey] = pic
+        # ★ 同一个品牌的图还要挂到**品牌节点**上。
+        #   图库里有 `<brand>#trademark` 这类节点（app.graph.writer 建的），
+        #   但它的 source_url 是 `seed://<element_uuid>`，_source_key 推不出品牌名
+        #   → 只按 source_key 匹配的话品牌节点永远没图，中环最该露脸的那几个
+        #   圆点反而全是空的。
+        if brand:
+            bkey = f"{brand.lower()}#trademark"
+            if pic["score"] >= float(brand_best.get(bkey, {}).get("score", -1.0)):
+                brand_best[bkey] = pic
+    best.update({k: v for k, v in brand_best.items() if k not in best})
+    return best
+
+
+def _attach_source_pics(nodes: List[Dict[str, Any]],
+                        best_pic: Dict[str, Dict[str, Any]]) -> None:
+    """把代表图挂到对应 Source 节点上（就地改）。"""
+    for n in nodes:
+        if n.get("label") != "Source":
+            continue
+        pic = best_pic.get(n.get("id")) or {}
+        if pic.get("url"):
+            n["image_url"] = pic["url"]
+        # 标题优先显示品牌：中环一眼能认出"比中了谁家的图"
+        if pic.get("brand"):
+            n["title"] = f"{pic['brand']}·{pic.get('domain') or n.get('domain') or ''}".rstrip("·")
+
+
 @router.get("/evidence/{evidence_id}", summary="单条证据（含候选图与回放）")
 async def evidence_view(evidence_id: str):
     s = NoFilterSession()
@@ -331,8 +380,17 @@ def _rebuild_subgraph(element_id: str) -> Dict[str, Any]:
         e = s.scalars(select(Element).where(Element.element_id == element_id)).first()
         if e is None:
             return {}
+        # ★ 按 final_score 降序取，不能按 created_at：
+        #   这是 _evidence_rows 里修过的同一个坑在第二个地方复发 —— 那里写的是
+        #   "先 limit 再在内存排 = 随机丢掉分数最高的那批"。按时间取 30 条时，
+        #   界面中环挤满的全是 seed://<element_uuid> 这种近重复候选（28/28），
+        #   真品牌命中（gettyimages / visualchina / shutterstock）整批不在视图里，
+        #   图谱看起来就是"一堆 uuid 圆点"。
+        #   底库参照的身份不在 source_url 里（它是 seed://），而在
+        #   evidence.trace.candidate_brand / candidate_thumbnail_key 里，
+        #   所以取够本之后由 _best_source_pics 按身份补图与标题。
         evs = s.scalars(select(EvidenceORM).where(EvidenceORM.element_id == element_id)
-                        .order_by(EvidenceORM.created_at.desc()).limit(30)).all()
+                        .order_by(EvidenceORM.final_score.desc()).limit(30)).all()
         nodes: List[Dict[str, Any]] = [{
             "id": e.element_id, "label": "Element", "category": e.category,
             "brand": e.brand, "risk_level": "",
@@ -352,6 +410,7 @@ def _rebuild_subgraph(element_id: str) -> Dict[str, Any]:
                 nodes.append({"id": lkey, "label": "License", "license_type": lkey,
                               "title": lkey})
                 edges.append({"src": skey, "dst": lkey, "type": "RESTRICTED_BY"})
+            # FROM_SOURCE 是元素→来源的边，一条证据一条（分数挂在边上）
             edges.append({"src": e.element_id, "dst": skey, "type": "FROM_SOURCE",
                           "score": ev.final_score})
     finally:
@@ -383,9 +442,15 @@ async def element_view(element_id: str):
     note = "" if sg_ok else "图库邻域不可用：" + str((sg or {}).get("errorMessage", "")).strip()
     if not sg_ok and not view.get("nodes"):
         note += "；事实账里也没有该元素的证据可重建"
+    evidences = _evidence_rows([element_id], limit=50)
+    # 从图库真读出的那条路径（backend=openspg/neo4j）走不到 _rebuild_subgraph，
+    # 而图库节点本来就不带像素（R4：图像字节不进图）—— 若不在这里补图，
+    # 中环就只剩空心圆 + 域名文字，"图谱化展示"在观感上等于没做。
+    # 两条路径统一在这里补：_rebuild_subgraph 已挂过图的，这里按同口径覆盖也无害。
+    _attach_source_pics(view.get("nodes") or [], _best_source_pics(evidences, element_id))
     return ok_response({
         "element": d,
         "subgraph": view,
         "subgraph_note": note,
-        "evidences": _evidence_rows([element_id], limit=50),
+        "evidences": evidences,
     })

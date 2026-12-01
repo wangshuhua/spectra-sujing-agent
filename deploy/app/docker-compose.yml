@@ -22,7 +22,16 @@ services:
     ports:
       - "8080:8080"
     volumes:
-      - ./data:/data
+      # ★ 必须写**绝对路径**（或用 ${SPECTRA_DATA_DIR}），不能写 ./data：
+      #   bind 卷的相对路径是相对 **compose 文件所在目录**解析的，不是相对
+      #   `docker compose -f` 的当前工作目录。本文件被解包到两个位置
+      #   （appdeploy/ 与 app/deploy/app/），写 ./data 时换一份文件启动就会
+      #   静默换到一个空的 data 目录 —— 现象是"事实账突然全空"（batch/asset/
+      #   element/evidence 计数集体归零），极易被误判成"数据被删了"，
+      #   实际只是容器挂到了另一个目录。数据本身一直都在原目录里。
+      #   同理：换卷路径前必须先确认原目录里有没有数据，别在新目录空跑一轮
+      #   再回头怀疑数据丢了。
+      - ${SPECTRA_DATA_DIR:-/root/sw/spectra-app/data}:/data
     environment:
       APP_ENV: prod
       SERVICE_PORT: "8080"
@@ -33,6 +42,14 @@ services:
       EMBED_BASE: http://127.0.0.1:8092
       EMBED_USE_REAL: "true"
       # Hermes 三段式（本机 WebUI BFF）；profile 由 scripts/07_deploy_hermes_profile.py 创建
+      # 关系账（知识图谱）后端。
+      # 为什么不用 openspg：153 上 release-openspg-server:8887 是活的，但
+      # /api/user/login 拒绝我们的凭据（LOGIN_0002），neo4j 同样无凭据（401，
+      # 且连试会触发认证限流）。缺凭据时**明确选 pg 边表**而不是留 openspg
+      # 让它静默降级成 mock —— 那正是"文档说能用、实际重启丢图"的来源。
+      # 拿到 OpenSPG/Neo4j 凭据后：改 GRAPH_BACKEND 并补 OPENSPG_BASE/…_USER/…_PASSWORD
+      # 或 NEO4J_URI/…，无需改代码（分支早已写好）。
+      GRAPH_BACKEND: pg
       AGENT_ENGINE: hermes
       HERMES_MODE: session
       HERMES_API_BASE: http://127.0.0.1:8787
