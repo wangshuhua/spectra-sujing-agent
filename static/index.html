@@ -343,9 +343,15 @@ function drawGraph(d){
   const self = {id:d.element.element_id, label:'Element', title:d.element.category, self:true,
                 url:d.element.rgba_url};
   // Source 只留前 10 个：环上挤 60 个节点等于没有信息，取证画面要能读
-  // 有图的来源优先：中环是给人看"比中了谁家图"的地方，空节点往后排
+  // 中环排序：带品牌的 > 有图的 > 其余。
+  // 只按"有没有图"排不够 —— 一次检索会命中几十个来源，其中绝大多数是
+  // 库内近重复候选（source_url = seed://<element_uuid>，没有品牌身份）。
+  // 它们数量多、分数也不低，会把真正要看的 NIKE/STARBUCKS/COCACOLA 挤出
+  // 前 10 个 —— 画面就退回"一堆看不出是谁的圆点"。
+  const rank = n => (n.title && !/^e_[0-9a-f-]{8}/i.test(String(n.title)) ? 2 : 0)
+                  + (picOf(n) ? 1 : 0);
   const srcs = all.filter(n=>n.label==='Source')
-                  .sort((a,b)=>(picOf(b)?1:0)-(picOf(a)?1:0))
+                  .sort((a,b)=>rank(b)-rank(a) || (b.props&&b.props.score||0)-(a.props&&a.props.score||0))
                   .slice(0,10);
   const licKeys = [...new Set(srcs.map(n=>n.title).filter(Boolean))].slice(0,4);
   const items = [self].concat(
