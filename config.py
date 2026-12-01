@@ -16,9 +16,18 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from dotenv import load_dotenv
-
 logger = logging.getLogger(__name__)
+
+# dotenv 是可选依赖：业务节点（spectra-decompose 等）本来就靠环境变量/编排注入配置，
+# 不该因为缺一个 .env 解析库而导入即崩。缺失时按"不读 .env、只用环境变量"处理并留一行提示。
+try:
+    from dotenv import load_dotenv
+except ImportError:  # pragma: no cover - 仅在精简镜像里走到
+    def load_dotenv(*_args, **_kwargs):
+        return False
+
+    if os.getenv("SPECTRA_ENV_FILE"):   # 明确指望 .env 却缺库 → 必须让人看见，别静默吞配置
+        logger.warning("python-dotenv 未安装，已忽略 .env（当前只读进程环境变量）")
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -264,6 +273,26 @@ MODELS_STUB = _b("MODELS_STUB", True)
 DEVICE = _s("DEVICE", "cpu")                      # cuda | cpu（CPU 兜底路线 R9）
 STUB_SEED = _i("STUB_SEED", 20261126)             # 伪 embedding 可复现的种子基
 
+# --- 真实模型服务（153 实测已起）：按能力位分基址，逐能力位开关 ---------------------
+# 与全局 MODELS_STUB 的关系：全局开关是"总闸"，单个能力位配了 BASE 且未显式关闭时，
+# 该能力位走真实服务，其余仍走 stub —— 这样能一个卡点一个卡点地摘掉伪代码，
+# 而不是"一次性全开→哪里都不可信"。
+MODEL_SERVICE_TIMEOUT = _f("MODEL_SERVICE_TIMEOUT", 30.0)
+
+# 先取原始值再定义开关：本模块按行执行，被默认值引用的名字必须**先于**引用存在
+# （踩过一次：`bool(EMBED_BASE)` 写在 EMBED_BASE 定义之前 → 模块级 NameError，导入即崩）
+_EMBED_BASE_RAW = _s("EMBED_BASE").rstrip("")      # spectra-embed :8092（DINOv2 + Chinese-CLIP）
+_LOFTR_BASE_RAW = _s("LOFTR_BASE").rstrip("")      # spectra-loftr（几何校验，权重可达后启用）
+EMBED_BASE = _EMBED_BASE_RAW
+LOFTR_BASE = _LOFTR_BASE_RAW
+EMBED_USE_REAL = _b("EMBED_USE_REAL", bool(_EMBED_BASE_RAW))
+LOFTR_USE_REAL = _b("LOFTR_USE_REAL", bool(_LOFTR_BASE_RAW))
+
+# 文本表征 bge-m3：独立基址（网关或本地推理），未配就是 stub —— 不蹭双塔的文本塔
+_TEXT_EMBED_BASE_RAW = _s("TEXT_EMBED_BASE").rstrip("/")
+TEXT_EMBED_BASE = _TEXT_EMBED_BASE_RAW
+TEXT_EMBED_USE_REAL = _b("TEXT_EMBED_USE_REAL", bool(_TEXT_EMBED_BASE_RAW))
+
 # 各能力位注册表（registry_key → 模型标识），写入 model_ver 表防"换模型串味"
 MODEL_REGISTRY: Dict[str, Dict[str, Any]] = {
     "detector":   {"model_id": "grounding_dino_1_5", "dim": 0,    "metric": "",       "version": "1.5.0-stub"},
@@ -275,6 +304,25 @@ MODEL_REGISTRY: Dict[str, Dict[str, Any]] = {
     "embed_text": {"model_id": EMBED_MODEL,           "dim": EMBED_DIM, "metric": "COSINE", "version": "1.0.0-stub"},
     "matcher":    {"model_id": "efficient_loftr",     "dim": 0,    "metric": "",       "version": "1.0.0-stub"},
 }
+
+
+def _capability_real(registry_key: Optional[str]) -> bool:
+    """某个能力位是否已接真实服务（逐能力位上报，别让 is_stub 一刀切说谎）。"""
+    if not registry_key:
+        return False
+    # 注意 embed_text 是 bge-m3（文本侧），与 spectra-embed 的双塔是两个东西：
+    # 双塔服务里的文本塔属于 **CLIP**（embed_clip.embed_text），不能拿来冒充 bge-m3。
+    if registry_key in ("embed_dino", "embed_clip"):
+        return EMBED_USE_REAL and bool(EMBED_BASE)
+    if registry_key == "embed_text":
+        return TEXT_EMBED_USE_REAL and bool(TEXT_EMBED_BASE)
+    if registry_key == "matcher":
+        return LOFTR_USE_REAL and bool(LOFTR_BASE)
+    return False
+
+
+def is_real_capability(registry_key: str) -> bool:
+    return _capability_real(registry_key)
 
 # 五类元素（L2 分解产出闭集）
 ELEMENT_CATEGORIES = ("背景图", "人物", "商品", "标识", "水印文字")

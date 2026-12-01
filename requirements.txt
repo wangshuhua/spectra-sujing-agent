@@ -18,7 +18,10 @@ psycopg2-binary>=2.9.10,<3.0.0
 redis>=7.1.0,<8.0.0
 httpx>=0.28.1,<0.29.0
 requests>=2.32.3,<3.0.0
-pymilvus>=2.5.10,<3.0.0
+# pymilvus 上界收到 <2.6：2.6.x 要求 protobuf>=5.27，而 GPU 基础镜像里
+# tensorflow / uni-model 锁 protobuf==4.25.5，同一镜像内两者不可共存
+# （实测 2.6.18 + 4.25.5 直接 ImportError: runtime_version）。2.5.10 兼容 4.25.5。
+pymilvus>=2.5.10,<2.6.0
 minio>=7.2.0,<8.0.0
 neo4j>=5.25.0,<6.0.0
 pillow>=11.0.0,<12.0.0

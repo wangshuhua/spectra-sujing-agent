@@ -38,6 +38,11 @@ _ELEMENT_SCALARS = [
     ("crop_ratio", "FLOAT", None),
     ("license_status", "VARCHAR", 32),
     ("created_ts", "INT64", None),
+    # 来源标记：这条向量是不是伪代码时期写入的。**必须落库** —— 索引里的 emb
+    # 恒为 dim 维（伪向量多出的标记维在写入时被砍掉），事后从向量内容判不出真伪，
+    # 于是"接真模型后拿真向量查伪向量"会全员不命中（详见 VectorGateway.stored_vector_is_pseudo）。
+    # Milvus collection 开了 dynamic field，旧 collection 无需重建即可写入本字段。
+    ("pseudo", "BOOL", None),
 ]
 
 LOGO_SCALARS = [

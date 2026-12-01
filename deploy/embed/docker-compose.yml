@@ -1,0 +1,50 @@
+# spectra-embed —— 双塔表征服务（DINOv2 ViT-L/14 + Chinese-CLIP ViT-H-14）
+# 部署位置：10.0.40.153（GPU 节点）。业务侧用 EMBED_BASE=http://10.0.40.153:8092 接入。
+#
+# 权重挂载口径（与 UC-07/UC-08 验证时完全一致，勿改路径否则加载即失败）：
+#   /root/sw/weights_hub/dinov2-large  ← HF 风格目录（config.json + 硬链 safetensors）
+#   /root/sw/weights_dl                ← clip_cn_vit-h-14.pt（硬链，勿软链）
+# 构建：docker compose build（BASE 默认指向已固化依赖的 spectra-gdino:with-embed）
+services:
+  spectra-embed:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: spectra-embed:1.0.0
+    container_name: spectra-embed
+    ports:
+      - "8092:8092"
+    volumes:
+      - /root/sw/weights_hub:/weights_hub:ro
+      - /root/sw/weights_dl:/weights_dl:ro
+      - /root/sw/spectra-sam/weights_all:/weights:ro
+    # GPU 必须用 deploy.resources 的 **driver: nvidia** 形式，实测三次踩坑：
+    #   1) 只写 device_ids 不写 capabilities → compose 校验直接拒绝；
+    #   2) 顶层 devices: ["nvidia.com/gpu=5"] → 带前缀的写法让 compose 走 **CDI** 驱动，
+    #      而本机 /var/run/cdi 为空 → "could not select device driver \"cdi\""；
+    #   3) 只设 CUDA_VISIBLE_DEVICES → 没有任何设备被注入，torch 报
+    #      "Found no NVIDIA driver"（default runtime 是 nvidia 也不顶用，
+    #      containerd 下必须显式 DeviceRequests 才会挂驱动）。
+    # 与 spectra-gdino 一致：Driver=nvidia + Capabilities=[gpu] + DeviceIDs=[宿主机序号]。
+    # 宿主机 5 号卡实测最空（0 号已 OOM）；容器内会重编号成 cuda:0。
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["5"]
+              capabilities: ["gpu"]
+    environment:
+      CUDA_VISIBLE_DEVICES: "0"      # 单卡注入后容器内只有 cuda:0
+      DEVICE: cuda
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      DINO_INPUT: "518"
+      VECTOR_DIM: "1024"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8092/readyz',timeout=5).status==200 else 1)\""]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s      # 双塔冷启动 ~31s（DINOv2 ~9s + CLIP ~22s），留足余量
+    restart: unless-stopped

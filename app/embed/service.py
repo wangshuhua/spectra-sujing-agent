@@ -29,6 +29,7 @@ from core.models.registry import get_embedder_clip, get_embedder_dino, registry_
 from core.storage import keyword_store, minio_gateway, vector_gateway
 from config import MINIO_BUCKET_ELEMENTS
 from core.models.base import fingerprint
+from config import is_real_capability
 from database import NoFilterSession
 from model import Element, ModelVer
 from utils import dedupe_keep_order
@@ -79,7 +80,14 @@ def embed_elements(layers: List[ElementLayer]) -> Dict[str, int]:
         # 幂等指纹：像素产物 key（内容寻址）+ 模型版本 —— 换模型必然产生新指纹 → 触发重刷
         fp_dino = fingerprint(layer.rgba_key or layer.element_id, dino_ver)
         fp_clip = fingerprint(layer.rgba_key or layer.element_id, layer.description, clip_ver)
-        layer.dino_fingerprint, layer.clip_fingerprint = fp_dino, fp_clip
+
+        # 真模型模式下**绝不把伪指纹留在内存 layer 上**（只落 DB 当幂等/重刷键）。
+        # 反例（真踩过）：这里顺手赋了值，同一次运行内刚入库的元素就带着伪指纹，
+        # 检索侧 _query_vector 于是拿 pseudo_vector(伪指纹) 去查库里刚写进去的**真向量**，
+        # 相似度恒 ~0 → 自查不中、全员乱序，现象和"模型召回差"一模一样，极难归因。
+        # 实测：入库后 peek 到的向量与直接 embed 的向量 cos=1.0，但查询向量 cos=0.019。
+        if not (is_real_capability("embed_dino") and is_real_capability("embed_clip")):
+            layer.dino_fingerprint, layer.clip_fingerprint = fp_dino, fp_clip
 
         src = store.local_path(MINIO_BUCKET_ELEMENTS, layer.rgba_key) or (layer.rgba_key or layer.element_id)
         bbox_t = (layer.bbox.x, layer.bbox.y, layer.bbox.w, layer.bbox.h)

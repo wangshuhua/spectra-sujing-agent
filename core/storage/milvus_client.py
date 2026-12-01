@@ -41,6 +41,9 @@ class VectorGateway:
         self._lock = threading.RLock()
         self._mock: Dict[str, Dict[str, np.ndarray]] = {c: {} for c in COLLECTIONS}
         self._mock_meta: Dict[str, Dict[str, dict]] = {c: {} for c in COLLECTIONS}
+        # pk → 该向量入库时是否带伪标记（第 dim+1 维）。索引里只存前 dim 维，
+        # 判源信息必须**另存**，否则读回来无法分辨真伪，见 stored_vector_is_pseudo()。
+        self._mock_pseudo: Dict[str, Dict[str, bool]] = {c: {} for c in COLLECTIONS}
         self._client = None
         self.mock_root = Path(MILVUS_MOCK_DIR)
 
@@ -105,11 +108,12 @@ class VectorGateway:
 
     # ------------------------------------------------------------------
     def upsert(self, collection: str, pk: str, vector: Sequence[float], meta: Optional[dict] = None) -> str:
-        vec = np.asarray(vector, dtype="float32")
-        if vec.shape[0] != VECTOR_DIM:
-            raise ValueError(f"{collection} 向量维度 {vec.shape[0]} != {VECTOR_DIM}（维度锁死，R8）")
+        raw = np.asarray(vector, dtype="float32")
+        # 判源必须在**砍掉标记维之前**做：入库后向量只剩 dim 维，内容上无从分辨。
+        is_pseudo = raw.shape[0] == VECTOR_DIM + 1
+        vec = _as_contract_vector(raw, collection)
         vec = _normalize(vec)
-        meta = dict(meta or {})
+        meta = dict(meta or {}, pseudo=is_pseudo)
         with self._lock:
             if self._client is not None:
                 row = {"emb": vec.tolist(), **_milvus_row_fields(collection, pk, meta)}
@@ -119,12 +123,13 @@ class VectorGateway:
             else:
                 self._mock[collection][pk] = vec
                 self._mock_meta[collection][pk] = meta
+                self._mock_pseudo[collection][pk] = is_pseudo
         return pk
 
     def search(self, collection: str, vector: Sequence[float], top_k: int = 20,
                expr: str = "", filter_fn=None) -> List[dict]:
         """COSINE 检索；`expr` 为 Milvus 标量过滤表达式（mock 下用 filter_fn 兜底）。"""
-        vec = _normalize(np.asarray(vector, dtype="float32"))
+        vec = _normalize(_as_contract_vector(vector, collection))
         with self._lock:
             if self._client is not None:
                 res = self._client.search(
@@ -153,6 +158,91 @@ class VectorGateway:
                 for i in order
             ]
 
+    def peek(self, collection: str, pk: str):
+        """取已存的单条向量（用于判断"库里这条是伪向量还是真向量"）。取不到返回 None。
+
+        刻意做成**尽力而为**：pgvector 分支失败也只返回 None，调用方据此退回
+        "按配置开关判断"。这里抛异常会让检索主链路因为一次元数据探测而中断。
+        """
+        try:
+            with self._lock:
+                if self._client is not None:
+                    res = self._client.get(
+                        collection_name=collection, ids=[pk], output_fields=["emb"]
+                    )
+                    if not res:
+                        return None
+                    emb = res[0].get("emb")
+                    return np.asarray(emb, dtype="float32") if emb is not None else None
+                if self.backend == "pgvector":
+                    from sqlalchemy import text
+
+                    from database import NoFilterSession
+
+                    s = NoFilterSession()
+                    try:
+                        row = s.execute(
+                            text("SELECT emb FROM element_vector WHERE collection=:c AND pk=:p"),
+                            {"c": collection, "p": pk},
+                        ).fetchone()
+                    finally:
+                        s.close()
+                    if not row or row[0] is None:
+                        return None
+                    raw = row[0]
+                    if isinstance(raw, str):
+                        raw = [float(x) for x in raw.strip("[]").split(",") if x != ""]
+                    return np.asarray(raw, dtype="float32")
+                return self._mock[collection].get(pk)
+        except Exception as exc:  # pragma: no cover - 探测失败不阻断检索
+            logger.debug("peek(%s,%s) 失败：%s", collection, pk, exc)
+            return None
+
+    def stored_vector_is_pseudo(self, collection: str, pk: str) -> Optional[bool]:
+        """库里这条向量入库时**是否带伪标记**。None = 无法判定（未知/探测失败）。
+
+        为什么不能只看 `peek()` 返回的向量内容：`upsert()` 只把前 dim 维写进索引，
+        伪向量的第 dim+1 维标记落库时就被丢掉了，读回来永远正好 dim 维 ——
+        单看内容**无法**分辨真伪。判源信息必须在写入时就地记账（mock：`_mock_pseudo`；
+        Milvus / pgvector：`meta["pseudo"]` 标量字段）。
+        这个区分是有代价的实测结论：`can_reuse_stub_query(peek(...))` 对真/伪
+        一律返回 False，接真模型后查询走真值、库里若还躺着伪向量就全员不命中，
+        现象又一次被归因成"模型召回差"。
+        """
+        try:
+            with self._lock:
+                if self.backend == "mock" and self._client is None:
+                    if pk not in self._mock[collection]:
+                        return None
+                    return bool(self._mock_pseudo[collection].get(pk, False))
+                if self._client is not None:
+                    res = self._client.get(collection_name=collection, ids=[pk],
+                                           output_fields=["emb", "pseudo"])
+                    if not res:
+                        return None
+                    return bool(res[0].get("pseudo", False))
+                from sqlalchemy import text
+
+                from database import NoFilterSession
+
+                s = NoFilterSession()
+                try:
+                    # 判源位存在 meta(jsonb) 里，不额外加列：省一次 DDL，
+                    # 且 meta 已经在 search 的返回里，口径与 Milvus 动态字段一致。
+                    row = s.execute(
+                        text(r"SELECT meta->>'pseudo' FROM element_vector "
+                             r"WHERE collection=:c AND pk=:p"),
+                        {"c": collection, "p": pk},
+                    ).fetchone()
+                finally:
+                    s.close()
+                if row is None or row[0] is None:
+                    return None
+                return str(row[0]).lower() in ("true", "1")
+        except Exception as exc:  # pragma: no cover - 探测失败不阻断检索
+            logger.debug("stored_vector_is_pseudo(%s,%s) 失败：%s", collection, pk, exc)
+            return None
+
     def delete(self, collection: str, pk: str) -> None:
         with self._lock:
             if self._client is not None:
@@ -162,6 +252,7 @@ class VectorGateway:
             else:
                 self._mock[collection].pop(pk, None)
                 self._mock_meta[collection].pop(pk, None)
+                self._mock_pseudo[collection].pop(pk, None)
 
     def count(self, collection: str) -> int:
         with self._lock:
@@ -190,6 +281,7 @@ class VectorGateway:
                 self.mock_root / f"{coll}.npz",
                 pks=np.array(list(store.keys()), dtype=object),
                 vecs=np.stack(list(store.values())),
+                pseudo=np.array([self._mock_pseudo[coll].get(k, False) for k in store], dtype=bool),
             )
 
     def _load_mock(self) -> None:
@@ -200,8 +292,13 @@ class VectorGateway:
             try:
                 with np.load(fp, allow_pickle=True) as data:
                     pks, vecs = list(data["pks"]), data["vecs"]
-                for pk, v in zip(pks, vecs):
+                    # 旧 npz 没有 pseudo 键：缺省按"伪"处理 —— 这份 mock 数据
+                    # 本来就全是 stub 时期写的，宁可多算一次真值重算，
+                    # 也不能把伪向量当真的复用（那才是真正的串味方向）。
+                    pseudo = list(data["pseudo"]) if "pseudo" in data else [True] * len(pks)
+                for pk, v, ps in zip(pks, vecs, pseudo):
                     self._mock[coll][str(pk)] = v
+                    self._mock_pseudo[coll][str(pk)] = bool(ps)
                 logger.info("载入 mock 向量：%s %d 条", coll, len(pks))
             except Exception as exc:
                 logger.warning("mock 向量载入失败 %s: %s", fp, exc)
@@ -216,6 +313,23 @@ class VectorGateway:
 
 
 # ----------------------------------------------------------------------
+def _as_contract_vector(vector, collection: str) -> np.ndarray:
+    """把输入向量收敛到契约维度 1024（索引 schema 恒定，R8 维度锁不被绕过）。
+
+    唯一放宽的是伪向量的 `dim+1` 标记维：那一维是"这条向量来自 stub"的来源标记，
+    只在进程内判源用（`can_reuse_stub_query`），**不入库**、也不参与相似度。
+    入库/检索都只取前 dim 维，所以真/伪两套向量共用同一张索引，切真模型时
+    不需要重建 collection。其它任何长度仍然硬失败 —— 维度错配必须炸在写入侧，
+    而不是静默截断后让检索结果不可解释。
+    """
+    vec = np.asarray(vector, dtype="float32")
+    if vec.shape[0] == VECTOR_DIM + 1:
+        return vec[:VECTOR_DIM]
+    if vec.shape[0] != VECTOR_DIM:
+        raise ValueError(f"{collection} 向量维度 {vec.shape[0]} != {VECTOR_DIM}（维度锁死，R8）")
+    return vec
+
+
 def _normalize(v: np.ndarray) -> np.ndarray:
     n = float(np.linalg.norm(v))
     return v if n == 0 else (v / n).astype("float32")

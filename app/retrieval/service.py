@@ -38,7 +38,9 @@ from config import (
     WATERMARK_BONUS,
 )
 from core.contracts import ElementLayer, Evidence, GeoCheck, RecallHit, RetrievalResult, RiskLevel
-from core.models.registry import get_embedder_clip, get_embedder_dino, get_matcher
+# 只在模块期绑定 get_matcher（几何校验不参与来源判据）；两个 embedder 工厂
+# 改为调用时从 registry 取 —— 见 _query_vector 的说明。
+from core.models.registry import get_matcher
 from core.models.stub_ocr import classify_domain
 from core.storage import keyword_store, llm_gateway, vector_gateway
 from utils import generate_id, rrf_fuse
@@ -195,18 +197,48 @@ def retrieve_batch(layers: List[ElementLayer], seed_pool: Optional[Dict[str, Ele
 
 # ---------------------------------------------------------------------------
 def _query_vector(layer: ElementLayer, which: str) -> List[float]:
-    """查询向量：优先复用入库时的指纹（同一元素自查必然 top1，便于冒烟验证链路通不通）。"""
-    from core.models.base import pseudo_vector
-    from config import VECTOR_DIM
+    """查询向量。
+
+    判据只有一个：**库里那条向量本身是真是伪**。
+    开关是运行时的，库是历史的 —— 只看开关（或只看 layer 上有没有指纹）会在
+    "stub 入库 → 接真模型"的切换期拿真向量去查伪向量（相似度恒 ~0），
+    表现为"换了真模型后全员不命中"，几乎必然被误判成模型召回能力差。
+    库里是真值 → 必须重算；库里是伪值 → 才允许复用伪指纹（这是链路冒烟自查 top1 的前提）。
+    """
+    # 全部**调用时**导入：这三个名字决定"用真值还是复用伪指纹"，
+    # 一旦在模块期 `from x import y` 绑成模块全局，运行期改配置/打补丁都不生效
+    # （本轮就因此白跑一轮：monkeypatch config 后 _query_vector 仍旧走老分支）。
+    from core.models import registry
+    from core.models.base import can_reuse_stub_query, pseudo_vector
+    from config import VECTOR_DIM, is_real_capability
+    from core.storage import vector_gateway
+
+    key = "embed_dino" if which == "dino" else "embed_clip"
+    collection = COLL_DINO if which == "dino" else COLL_CLIP
+    # 能不能复用伪指纹当查询向量，取决于**库里那条向量是不是伪的**，而不是本次开关状态：
+    # 开关是运行时的，库是历史的。只看开关会在"stub 入库 → 接真模型"的切换期
+    # 拿真向量去查伪向量（相似度 ~0，表现为全员不命中），或反向拿伪向量查真向量。
+    gateway = vector_gateway()
+    # 首选**落库时记下的判源位**：emb 里恒只有 dim 维，向量内容本身判不出真伪
+    # （can_reuse_stub_query 只对进程内的伪向量有效，对从库里读回来的恒为 False）。
+    stored_pseudo = gateway.stored_vector_is_pseudo(collection, layer.element_id)
+    if stored_pseudo is None:
+        # 判不了源（pk 不存在 / 后端没这个字段 / 探测失败）→ 退回配置开关，
+        # 并在结果里留痕：这是"降级判定"，不是"确认库里是真值"。
+        stored = gateway.peek(collection, layer.element_id)
+        stored_pseudo = (stored is not None and can_reuse_stub_query(stored)) or (
+            is_real_capability(key) is False and bool(
+                layer.dino_fingerprint if which == "dino" else layer.clip_fingerprint))
+    stored_is_pseudo = bool(stored_pseudo)
 
     if which == "dino":
-        if layer.dino_fingerprint:
+        if stored_is_pseudo:
             return pseudo_vector(layer.dino_fingerprint, VECTOR_DIM)
-        return get_embedder_dino().embed_image(layer.rgba_key or layer.element_id,
+        return registry.get_embedder_dino().embed_image(layer.rgba_key or layer.element_id,
                                                (layer.bbox.x, layer.bbox.y, layer.bbox.w, layer.bbox.h))
-    if layer.clip_fingerprint:
+    if stored_is_pseudo:
         return pseudo_vector(layer.clip_fingerprint, VECTOR_DIM)
-    return get_embedder_clip().embed_image(layer.rgba_key or layer.element_id,
+    return registry.get_embedder_clip().embed_image(layer.rgba_key or layer.element_id,
                                            caption=layer.description or layer.ocr_text)
 
 
