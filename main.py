@@ -104,6 +104,51 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
                         content=fail_response(str(exc.detail), stage="guard"))
 
 
+def _require_real_model_services() -> None:
+    """逐能力位探活：USE_REAL=true 的必须真的可达，否则抛错（拒绝启动）。
+
+    只验 USE_REAL=true 的那几路：没配 BASE 的能力位走伪代码是**明确选择**，
+    面板会如实标出来，不该拿它拦启动。
+    """
+    import os
+    import urllib.request
+
+    import config as cfg
+
+    targets = []
+    if cfg.DETECTOR_USE_REAL and cfg.DETECTOR_BASE:
+        targets.append(("detector", cfg.DETECTOR_BASE, "spectra-gdino"))
+    if cfg.SEGMENTER_USE_REAL and cfg.SEGMENTER_BASE:
+        targets.append(("segmenter", cfg.SEGMENTER_BASE, "spectra-sam"))
+    if cfg.EMBED_USE_REAL and cfg.EMBED_BASE:
+        targets.append(("embed_dino/embed_clip", cfg.EMBED_BASE, "spectra-embed"))
+    if not targets:
+        logging.warning("没有任何能力位指向真模型服务：全部多模态产物均为伪代码")
+        return
+
+    timeout = float(os.getenv("MODEL_PROBE_TIMEOUT", "20"))
+    bad: list[str] = []
+    for cap, base, svc in targets:
+        url = base.rstrip("/") + "/readyz"
+        try:
+            with urllib.request.urlopen(url, timeout=timeout) as resp:
+                code = getattr(resp, "status", 200)
+            if code != 200:
+                bad.append(f"{cap}: {url} → HTTP {code}")
+            else:
+                logging.info("真模型服务探活通过 %s ← %s", cap, url)
+        except Exception as exc:      # noqa: BLE001
+            bad.append(f"{cap}: {url} → {type(exc).__name__}: {exc}")
+    if bad:
+        raise RuntimeError(
+            "配置声明走真模型服务，但探活失败（拒绝启动，不静默回落伪代码）：\n  "
+            + "\n  ".join(bad)
+            + "\n处置：确认对应容器在跑（%s），或显式把该能力位的 *_USE_REAL 设为 false"
+              " 并接受面板如实标注为伪代码。" % ", ".join(sorted({s_ for _, _, s_ in targets}))
+        )
+
+
+
 @app.on_event("startup")
 async def startup_event():
     logging.info("=== %s 启动 env=%s root_path=%s port=%s ===",
@@ -134,6 +179,17 @@ async def startup_event():
         ensure_model_registry()
     except Exception:
         logging.exception("model_ver 注册失败（向量指纹会缺 model_ver 标记）")
+
+    # ④ 真服务健康闸：配了 BASE 就必须在启动时真打到 /readyz，打不到直接拒绝启动。
+    #
+    # 起因（153 实测）：detector/segmenter 的 BASE 一度只写在临时 docker exec 的
+    # 环境变量里、没进 compose。`docker restart spectra-app` 之后配置蒸发，
+    # 进程静默回落成伪代码检测器 —— 检测框落在空白处 → 元素子图纯白 →
+    # 真双塔把它们全编成同一类"空白向量" → 真参照召不回。
+    # 现象是"13 元素 11 个纯白"，而接口全程 200、判据全绿：
+    # 面板能如实报 detector:false，但没人会每个批次去盯面板。
+    # 这类"配置漂回伪代码"必须**启动即失败**，而不是靠人事后看诚实面板。
+    _require_real_model_services()
 
     # ④ 如实上报当前有多少东西是真的
     mm = mock_mode()

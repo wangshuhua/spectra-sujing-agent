@@ -41,6 +41,16 @@ services:
       # 双塔真服务（同容器网络栈：host 模式下 127.0.0.1 即可打到宿主的 8092）
       EMBED_BASE: http://127.0.0.1:8092
       EMBED_USE_REAL: "true"
+      # ★ 检测/分割真服务（这两个能力位曾经只在临时 docker exec 里给过，
+      #   没落进 compose —— 结果 docker restart 之后静默回落成伪代码检测器：
+      #   面板如实报 detector:false，但更糟的是分解出的元素框落在空白处、
+      #   子图纯白，真双塔算出的向量彼此高度相似、真参照一条都召不回。
+      #   配了 BASE 未显式关闭即走真服务；真服务不可用时 registry 直接抛错，
+      #   不回落 stub（回落等于把假框混进真结果）。
+      DETECTOR_BASE: http://127.0.0.1:8091
+      DETECTOR_USE_REAL: "true"
+      SEGMENTER_BASE: http://127.0.0.1:8090
+      SEGMENTER_USE_REAL: "true"
       # Hermes 三段式（本机 WebUI BFF）；profile 由 scripts/07_deploy_hermes_profile.py 创建
       # 关系账（知识图谱）后端。
       # 为什么不用 openspg：153 上 release-openspg-server:8887 是活的，但
