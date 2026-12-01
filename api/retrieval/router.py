@@ -33,6 +33,7 @@ from database import NoFilterSession
 from model import Element, Evidence as EvidenceORM
 from app.agent.trace import replay
 from app.embed.service import embed_elements
+from app.retrieval.library import load_reference_pool
 from app.retrieval.service import retrieve_element
 from app.risk.service import persist_evidences
 
@@ -65,8 +66,19 @@ async def search(req: SearchRequest):
         layer = _layer_of(req.element_id)
     except ValueError as exc:
         return fail_response(str(exc), stage="search")
+    # ★ 必须显式带底库候选池。retrieve_element 的 seed_pool 缺省是 {}，
+    #   而 reference_recall 在池为空时**直接返回 ([], [])** —— 于是"底库参照分路"
+    #   整条静默失效：检索照样出 27 条 hits、照样落证据、接口全程 200，
+    #   但 is_reference 恒 False。后果分两头都坏：
+    #     · UI：命中列表按 is_reference 分栏，"底库命中"那一栏永远空着，
+    #       看起来就是"品牌参照举证没做出来"；
+    #     · 验证脚本：它读的是 pipeline 落库的证据行（那条路有池，refs=99），
+    #       于是"脚本 11/11 PASS"和"界面底库栏全空"能同时成立。
+    #   pipeline 与 agent tools 早就各自调了 load_reference_pool，唯独这个
+    #   被界面直接点的接口漏了。
     try:
-        result = retrieve_element(layer, enable_agent=req.enable_agent)
+        result = retrieve_element(layer, seed_pool=load_reference_pool(),
+                                  enable_agent=req.enable_agent)
         persist_evidences([result])      # 重查留痕：新 evidence_id，不覆盖历史
     except Exception as exc:      # noqa: BLE001
         logger.exception("检索失败 element_id=%s", req.element_id)
@@ -89,7 +101,8 @@ async def search_dry_run(req: SearchByBBoxRequest):
                          conf=1.0, crop_ratio=round(req.bbox.area, 4))
     try:
         embed_elements([layer])          # 只为算查询向量；写进 mock 不写 DB
-        result = retrieve_element(layer, enable_agent=req.enable_agent)
+        result = retrieve_element(layer, seed_pool=load_reference_pool(),
+                                  enable_agent=req.enable_agent)
     except Exception as exc:      # noqa: BLE001
         logger.exception("即席检索失败 asset_id=%s", req.asset_id)
         return fail_response(f"即席检索失败：{exc}", stage="search")
