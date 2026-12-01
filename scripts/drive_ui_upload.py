@@ -192,7 +192,26 @@ def main():
         degraded = [e for e in els if (e.get("extra") or {}).get("pixels_degraded")]
         embedded_n = len(els) - len(degraded)
         hit_elems = sorted({e["element_id"] for e in evs})
-        brand_hits = sorted({str(e.get("brand") or "").upper() for e in refs if e.get("brand")})
+        # 键名以 api/ui/router.py 的 _evidence_rows 为准：品牌是 candidate_brand、
+        # 域名是 domain。上一版判据在这里写成了 brand / source_domain，取到全 None，
+        # 于是把一次**真的跑通**判成 FAIL —— 判据自己也会带假缺陷，且伪装得很像
+        # 被测系统的缺陷（"品牌没归属"听起来完全合理）。所以先核对真实返回键名。
+        brand_hits = sorted({str(e.get("candidate_brand") or "").upper()
+                            for e in refs if e.get("candidate_brand")})
+        domain_hits = sorted({str(e.get("domain") or "") for e in refs if e.get("domain")})
+        thumb_ok = 0
+        for e in refs[:5]:
+            u = e.get("candidate_thumb_url") or ""
+            if not u:
+                continue
+            try:
+                # 候选图必须真能取到字节：品牌身份不能只是台账里的一个字符串，
+                # 取不到图就等于"界面上一串 uuid"，看不出跑出了功能。
+                tr = httpx.get(f"{SPECTRA}{u}", timeout=30.0)
+                if tr.status_code == 200 and len(tr.content) > 512:
+                    thumb_ok += 1
+            except Exception:
+                pass
         print(f"  element_rows={len(els)}  真入向量库={embedded_n}  "
               f"因无像素跳过={len(degraded)}  evidence_rows={len(evs)}  "
               f"其中底库参照命中={len(refs)}")
@@ -201,8 +220,9 @@ def main():
                   f"brand={e.get('brand')!r} conf={e.get('conf')} "
                   f"degraded={bool((e.get('extra') or {}).get('pixels_degraded'))}")
         for e in refs[:6]:
-            print(f"    参照命中 {e.get('brand')!r}@{e.get('source_domain')} "
-                  f"sim={e.get('sim_global')} final={e.get('final_score')}")
+            print(f"    参照命中 {e.get('candidate_brand')!r}@{e.get('domain')} "
+                  f"sim={e.get('sim_global')} final={e.get('final_score')} "
+                  f"thumb={e.get('candidate_thumb_url')}")
 
         checks += [
             # 必须是本轮新建的批次 —— 否则这条判据退化成"库里有没有批次"，
@@ -224,6 +244,13 @@ def main():
             ("底库品牌参照真命中且带真实品牌身份",
              len(refs) > 0 and bool(brand_hits),
              f"refs={len(refs)} brands={brand_hits}"),
+            # 命中的来源域名是真的（版权图库），不是 seed://<uuid> 之类的占位
+            ("命中证据带真实来源域名（非 seed 占位）",
+             bool(domain_hits) and any("." in d for d in domain_hits),
+             f"domains={domain_hits[:5]}"),
+            # 命中的那张品牌图真能取到字节 → 界面能"看到图"而不是看到 uuid
+            ("命中候选的品牌图真的可取回（界面能出图）",
+             thumb_ok > 0, f"thumbs_ok={thumb_ok}/{min(5, len(refs))}"),
         ]
         scores = [float(e.get("final_score") or 0) for e in evs]
         checks.append(("出现了真实分数（非全 0 占位）",
