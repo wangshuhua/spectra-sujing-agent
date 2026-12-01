@@ -43,6 +43,14 @@ _ELEMENT_SCALARS = [
     # 于是"接真模型后拿真向量查伪向量"会全员不命中（详见 VectorGateway.stored_vector_is_pseudo）。
     # Milvus collection 开了 dynamic field，旧 collection 无需重建即可写入本字段。
     ("pseudo", "BOOL", None),
+    # 参照物的可核对来源（图库详情页 URL）。
+    # element 事实账表**没有** source_url 这一列，而检索证据必须能给出
+    # "这条命中来自哪个图库的哪张图"（法务要能点开核对）→ 底库入库时
+    # 就地写进向量标量，检索侧随 meta 一起带出。普通批次元素留空。
+    ("source_url", "VARCHAR", 1024),
+    # 候选身份位：底库品牌参照 = True，业务批次元素 = False。
+    # 检索按这个位把"底库命中"和"图库命中"分路（见 retrieval.service.reference_recall）。
+    ("is_reference", "BOOL", None),
 ]
 
 LOGO_SCALARS = [

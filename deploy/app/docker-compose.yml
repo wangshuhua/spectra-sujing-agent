@@ -1,0 +1,49 @@
+# spectra-app —— 业务 API + 演示 UI（部署位置：10.0.40.153）
+#
+# 为什么单独一个容器：8090/8091/8092 是**无状态模型服务**，业务链路
+# （分解→入库→检索→图谱→定级）需要 DB/向量/对象存储的配置与自己的工作目录，
+# 混进模型容器会让"改一行业务代码"变成"重建 GPU 镜像"。
+#
+# 依赖来源：BASE 指向 spectra-embed:e2e —— 那份镜像已经装好
+# sqlalchemy / pymilvus / minio / neo4j / fastapi 等本工程 requirements，
+# 且基镜像 ENTRYPOINT 是 sleep，所以必须 --entrypoint python（compose 里用 entrypoint 覆盖）。
+#
+# ★ 模型能力位走真实服务（153 本机），存储仍走 mock：
+#   EMBED_BASE=http://127.0.0.1:8092 让 ⑤⑥ 双塔是真的；
+#   detector/segmenter 由 GDINO/SAM 的 BASE 决定，未配则如实报 stub（不静默假装）。
+#   mock 产物一律落 /data（宿主 /root/sw/spectra-app/data），**不要**写代码目录（只读挂载）。
+services:
+  spectra-app:
+    build:
+      context: .
+      dockerfile: Dockerfile-app
+    image: spectra-app:0.1.0
+    container_name: spectra-app
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data
+    environment:
+      APP_ENV: prod
+      SERVICE_PORT: "8080"
+      SQLITE_FALLBACK: /data/spectra_dev.sqlite3
+      MILVUS_MOCK_DIR: /data/milvus_mock
+      MINIO_MOCK_DIR: /data/minio_mock
+      # 双塔真服务（同容器网络栈：host 模式下 127.0.0.1 即可打到宿主的 8092）
+      EMBED_BASE: http://127.0.0.1:8092
+      EMBED_USE_REAL: "true"
+      # Hermes 三段式（本机 WebUI BFF）；profile 由 scripts/07_deploy_hermes_profile.py 创建
+      AGENT_ENGINE: hermes
+      HERMES_MODE: session
+      HERMES_API_BASE: http://127.0.0.1:8787
+      HERMES_PROFILE: spectra-retrieval-agent
+      PYTHONUNBUFFERED: "1"
+    network_mode: host
+    entrypoint: ["python", "main.py"]
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/healthz',timeout=5).status==200 else 1)\""]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped

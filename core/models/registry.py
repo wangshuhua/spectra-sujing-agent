@@ -10,12 +10,18 @@ from functools import lru_cache
 from typing import Any, Dict
 
 from config import (
+    DETECTOR_BASE,
+    DETECTOR_BOX_THRESHOLD,
+    DETECTOR_TEXT_THRESHOLD,
+    DETECTOR_USE_REAL,
     EMBED_BASE,
     EMBED_USE_REAL,
     LOFTR_BASE,
     LOFTR_USE_REAL,
     MODEL_REGISTRY,
     MODELS_STUB,
+    SEGMENTER_BASE,
+    SEGMENTER_USE_REAL,
     VECTOR_DIM,
 )
 from config import _capability_real
@@ -37,17 +43,48 @@ except Exception as _exc:  # pragma: no cover
     _HTTP_EMBED_IMPORTABLE = False
     logger_import_error = _exc
 
+# 真实检测/分割客户端：与 http_embed 同一套"按需导入"纪律，
+# 没装 requests 也不该影响 stub 路径启动。
+try:  # pragma: no cover - 环境相关
+    from core.models.http_vision import make_detector as make_real_detector
+    from core.models.http_vision import make_segmenter as make_real_segmenter
+    _HTTP_VISION_IMPORTABLE = True
+except Exception as _vision_exc:  # pragma: no cover
+    make_real_detector = make_real_segmenter = None  # type: ignore[assignment]
+    _HTTP_VISION_IMPORTABLE = False
+    _vision_import_error = _vision_exc
+
 logger = logging.getLogger(__name__)
 
 
 @lru_cache(maxsize=1)
-def get_detector() -> StubGroundingDINO:
-    # 真实分支：if not MODELS_STUB: return RealGroundingDINO(device=DEVICE)
+def get_detector():
+    """Grounding DINO：DETECTOR_USE_REAL=true 时走 spectra-gdino 真服务。
+
+    ★ 这一路决定"元素框在不在真实内容上"。stub 按 prompt 划确定性假框，
+      真 logo 图里它会落在白底上 → 子图纯白 → 双塔向量塌缩 → 检索整体失效。
+      所以真服务不可用时**抛错而不是回落 stub**（回落等于把假框混进真结果）。
+    """
+    if DETECTOR_USE_REAL and bool(DETECTOR_BASE):
+        if not _HTTP_VISION_IMPORTABLE:
+            raise RuntimeError(
+                f"DETECTOR_USE_REAL=true 但 http_vision 不可导入（{_vision_import_error}）。"
+                f"要回落伪代码请显式设 DETECTOR_USE_REAL=false")
+        return make_real_detector(DETECTOR_BASE,
+                                  box_threshold=DETECTOR_BOX_THRESHOLD,
+                                  text_threshold=DETECTOR_TEXT_THRESHOLD)
     return StubGroundingDINO()
 
 
 @lru_cache(maxsize=1)
-def get_segmenter() -> StubSAM2:
+def get_segmenter():
+    """SAM2：SEGMENTER_USE_REAL=true 时走 spectra-sam 真服务（真 mask + 真 RGBA 子图）。"""
+    if SEGMENTER_USE_REAL and bool(SEGMENTER_BASE):
+        if not _HTTP_VISION_IMPORTABLE:
+            raise RuntimeError(
+                f"SEGMENTER_USE_REAL=true 但 http_vision 不可导入（{_vision_import_error}）。"
+                f"要回落伪代码请显式设 SEGMENTER_USE_REAL=false")
+        return make_real_segmenter(SEGMENTER_BASE)
     return StubSAM2()
 
 

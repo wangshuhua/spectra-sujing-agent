@@ -39,7 +39,7 @@ from core.models.registry import (
 from core.storage import minio_gateway
 from database import NoFilterSession
 from model import Asset, Batch, Element
-from utils import element_object_key, generate_id, new_run_id, sha256_bytes
+from utils import asset_pixels, element_object_key, generate_id, new_run_id, sha256_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -129,7 +129,15 @@ def decompose_asset(asset_id: str, run_id: Optional[str] = None) -> List[Element
 
     # --- 路 1：开放词汇检测 + 分割（DINO → SAM2）
     boxes = detector.detect(local, _prompts_from_exif(exif), width=w, height=h)
-    seg_items = segmenter.segment(local, boxes, width=w, height=h)
+    try:
+        seg_items = segmenter.segment(local, boxes, width=w, height=h)
+    except Exception as exc:      # noqa: BLE001
+        # 真分割服务挂了一次不该带走整张图：退化成"只有检测框"。
+        # 后续 render 会显式失败或画退化矩形，账上留得下痕迹，
+        # 而不是让 decompose 抛错 → 这张图 0 元素 → 看起来像"模型没召回"。
+        logger.error("L2 分割失败 asset=%s（退化到检测框，%d 个候选保留）：%s",
+                     asset_id, len(boxes), exc)
+        seg_items = [{**b_, "mask_rle": {"kind": "none", "feather_px": 0}} for b_ in boxes]
 
     # --- 路 2：OCR（水印文字 + 角标）
     ocr_items = ocr.read(local, width=w, height=h)
@@ -142,9 +150,17 @@ def decompose_asset(asset_id: str, run_id: Optional[str] = None) -> List[Element
 
     candidates = _merge_three_paths(seg_items + ocr_items, body_items)
 
+    # 元素子图的底色来源。正常就是模型读到的那张 local；
+    # 若 local 只是对象存储 key（真 MinIO 模式）再按 asset 反查一次。
+    source_local = local if local and os.path.exists(local) else asset_pixels(asset_id)
+    if not source_local:
+        logger.warning("L2 原图像素不可达 asset=%s —— 元素图层将退化为纯色，"
+                       "其向量不可用于相似度判同", asset_id)
+
     layers: List[ElementLayer] = []
     for cand in candidates:
-        layer = _persist_element(cand, asset_id, batch_id, w, h, exif, run_id, segmenter)
+        layer = _persist_element(cand, asset_id, batch_id, w, h, exif, run_id, segmenter,
+                                 source_local)
         layers.append(layer)
     logger.info("L2 分解完成：asset=%s elements=%d（dino=%d ocr=%d body=%d）",
                 asset_id, len(layers), len(seg_items), len(ocr_items), len(body_items))
@@ -182,8 +198,29 @@ def _merge_three_paths(main_items: List[dict], body_items: List[dict]) -> List[d
     return kept
 
 
+def _fallback_renderer(segmenter):
+    """为"没有真 mask"的元素选渲染器。
+
+    真 SAM2（HttpSAM2）在缺 mask 时会**显式拒绝**出图（它只能回传服务侧算好的
+    mask×原图）。这是对的——但只适用于"该有 mask 却没拿到"的路 1 元素。
+    路 2/3（OCR、人体部位）本来就出不了 mask，走真渲染器等于必然失败，
+    于是这些元素永远进不了向量库。这里给它们换伪渲染器：
+    画 bbox 矩形 alpha × **原图真实像素**，像素真实、轮廓近似，
+    台账用 renderer 字段留痕（不让它看起来像真分割产物）。
+    """
+    # 判定用正向白名单（"哪些渲染器缺 mask 会显式失败"），而不是类名前缀嗅探：
+    # 类名前缀一旦改名，这里会**静默**把真 SAM2 换成矩形近似，真 mask 白算了。
+    if not getattr(segmenter, "REQUIRES_SERVICE_RGBA", False):
+        return segmenter          # 本来就能自己出图（伪渲染器），直接用
+    from core.models.stub_sam2 import StubSAM2
+
+    logger.info("元素缺真 mask（OCR/人体路）→ 用 bbox 矩形近似出图（真像素×矩形 alpha）")
+    return StubSAM2()
+
+
 def _persist_element(cand: dict, asset_id: str, batch_id: str, img_w: int, img_h: int,
-                     exif: dict, run_id: str, segmenter) -> ElementLayer:
+                     exif: dict, run_id: str, segmenter,
+                     source_local: str = "") -> ElementLayer:
     element_id = generate_id("e_")
     bbox = BBox(**cand["bbox"])
     crop_ratio = round(bbox.area / max(1.0, float(img_w * img_h)), 6)
@@ -200,8 +237,24 @@ def _persist_element(cand: dict, asset_id: str, batch_id: str, img_w: int, img_h
         # 缺 mask 时退化成 bbox 矩形图层：前端照样能画出这个元素，
         # 而不是整条分解链被一个可选的可视产物打断。
         drawable = cand if "mask_rle" in cand else {**cand, "mask_rle": {"feather_px": 0}}
-        segmenter.render_mask_png(drawable, mask_local)
-        segmenter.render_rgba_png(drawable, rgba_local)
+        # ★ 没有真 mask 的元素（OCR 水印路 / 人体部位路）不能送真 SAM2 去出图：
+        #   HttpSAM2 的 rgba 是「去服务侧取 SAM2 算好的那张 mask×原图」，无 mask
+        #   就没有 rgba_key 可取 → 它按红线显式抛错（真像素缺失不回退纯色）。
+        #   后果是 rgba_key="" → 该元素进不了向量库 → 检索报「元素没有像素产物」，
+        #   而 UI 的 Top1 按 final_score 排序恰恰会把这些元素排到前面（水印文字
+        #   conf 最高），于是"界面点第一个就报错"（实测批次 b_e93cc61f：9 元素
+        #   2 个无像素，都是 ocr 路）。
+        #   这类元素的正确产物是**原图真实像素 × bbox 矩形 alpha** —— 用伪渲染器
+        #   画矩形即可：像素是真的（不污染相似度，纯色才是污染源），轮廓是近似的。
+        renderer = segmenter if "mask_rle" in cand else _fallback_renderer(segmenter)
+        renderer.render_mask_png(drawable, mask_local)
+        # source_local = 原图本地路径。元素子图必须是**原图真实像素** × mask：
+        # 涂纯色会让真双塔把所有元素向量压成同一点（cos=1.0），检索直接失效。
+        try:
+            renderer.render_rgba_png(drawable, rgba_local, source_path=source_local)
+        except TypeError:
+            # 兼容只认 (item, out_path) 的分割器实现（deploy/sam2 真实服务同签名）
+            renderer.render_rgba_png(drawable, rgba_local)
         mask_key = store.put_file(MINIO_BUCKET_ELEMENTS, element_object_key(batch_id, element_id, "mask.png"),
                                   mask_local)
         rgba_key = store.put_file(MINIO_BUCKET_ELEMENTS, element_object_key(batch_id, element_id, "rgba.png"),
@@ -257,11 +310,32 @@ def _semantic_layer(layer: ElementLayer) -> None:
 
 
 # ---------------------------------------------------------------------------
+# 默认闭集 prompt（五类元素各留一个抓手）。
+# ★ 刻意**不含 `background scene`**：真 Grounding DINO 对它几乎必然回一个铺满全图的框，
+#   且 conf 常高于真目标框（nike 素材实测 0.557 > brand logo 0.510）。
+#   背景图层对版权反查没有信息量（它就是原图本身），却会在合并阶段干扰真元素，
+#   所以从源头不提这个短语。需要背景图层时把它加回来即可（HTTP 客户端已会过滤整图框）。
+DEFAULT_PROMPTS: List[str] = [
+    "logo", "brand logo", "trademark symbol",
+    "watermark text", "text overlay",
+    "person", "product object",
+]
+
+
 def _prompts_from_exif(exif: dict) -> List[str]:
-    """默认闭集 prompt；EXIF 里带了图库线索时追加 logo/watermark 强提示。"""
-    prompts = ["background scene", "person", "product object", "brand logo trademark", "watermark text overlay"]
-    if exif.get("stock_brand"):
-        prompts.append(f"{exif['stock_brand']} logo")
+    """默认闭集 prompt；EXIF 里带了图库/品牌线索时追加**品牌名限定**短语。
+
+    ★ 为什么品牌名要嵌进短语本体而不是只追加一条：
+      `brand logo trademark` 这种通用短语对"某个具体品牌的 logo"区分度很低
+      （它会把画面里所有文字块都框成"品牌标识"），
+      而 `nike logo` 这种品牌限定短语在 nike 素材上给出 top1（0.381~0.605）。
+      检索侧靠双塔向量补精度，检测侧靠品牌短语保证"主目标至少被框住一次"。
+    """
+    prompts = list(DEFAULT_PROMPTS)
+    brand = str(exif.get("stock_brand") or "").strip()
+    if brand:
+        prompts.insert(0, f"{brand} logo")
+        prompts.insert(1, f"{brand} trademark symbol")
     return prompts
 
 

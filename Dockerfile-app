@@ -1,0 +1,8 @@
+# spectra-app —— 业务 API + 演示 UI。依赖复用 spectra-embed:e2e（已固化本工程 requirements）。
+ARG BASE=spectra-embed:e2e
+FROM ${BASE}
+WORKDIR /app
+COPY . /app
+# 代码目录以只读方式挂进来时，运行期产物必须走 /data（compose 里用环境变量指过去）
+RUN mkdir -p /data logs
+EXPOSE 8080

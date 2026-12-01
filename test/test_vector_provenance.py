@@ -132,6 +132,21 @@ def test_pseudo_vector_roundtrips_through_vector_gateway():
         gateway.save_mock()
 
 
+def _write_crop(key: str, w: int, h: int) -> None:
+    """在 mock 对象存储里放一张真实子图，让"送模型"这条路能真跑通。"""
+    from PIL import Image
+
+    from config import MINIO_BUCKET_ELEMENTS
+    from core.storage import minio_gateway
+
+    store = minio_gateway()
+    if store._client is not None:
+        return
+    target = store.mock_root / MINIO_BUCKET_ELEMENTS / key
+    target.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGBA", (w, h), (10, 200, 120, 255)).save(target)
+
+
 def test_query_vector_follows_stored_provenance_not_config(monkeypatch):
     """判据是"库里那条向量是不是伪的"，不是本次运行的配置开关。
 
@@ -152,6 +167,11 @@ def test_query_vector_follows_stored_provenance_not_config(monkeypatch):
         dino_fingerprint="deadbeef-deadbeef", clip_fingerprint="deadbeef-deadbeef",
     )
     gateway = vector_gateway()
+    # 库里是真向量时，_query_vector 会**真的去读像素**送 embedder。
+    # 所以这条用例必须有真实子图产物 —— 否则失败原因会变成"产物缺失"，
+    # 掩盖掉本用例要验的判源逻辑（这正是加 resolve_element_pixels 严格化之后
+    # 暴露出来的：以前 key 被当路径静默传下去，反而把缺产物这件事藏住了）。
+    _write_crop(layer.rgba_key, 64, 64)
 
     class _RealFake:
         name = "fake-real-dino"

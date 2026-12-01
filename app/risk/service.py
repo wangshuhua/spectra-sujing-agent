@@ -45,6 +45,7 @@ def persist_evidences(results: List[RetrievalResult]) -> int:
                     watermark_hit=ev.watermark_hit, exif_hit=ev.exif_hit,
                     final_score=ev.final_score, risk_level=ev.risk_level,
                     rationale=ev.rationale, trace=ev.trace,
+                    candidate_brand=ev.candidate_brand,
                 ))
                 n += 1
         s.commit()

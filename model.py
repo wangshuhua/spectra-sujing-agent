@@ -87,6 +87,12 @@ class Element(Base):
     is_manual_fixed: Mapped[bool] = mapped_column(Boolean, default=False)
     reviewer: Mapped[str] = mapped_column(String(64), default="")
     fixed_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
+    # 像素产物诚实标记：True = 该元素**没有可用于相似度判同的真实子图**
+    # （典型成因：伪 OCR / 伪人体解析造的假框落在空白区，或分割服务判定 mask
+    # 面积过低拒绝出图）。这类元素不会进向量库、不参与检索，UI 必须明示，
+    # 否则演示时会把"没有结果"看成"没有侵权"。
+    pixels_degraded: Mapped[bool] = mapped_column(Boolean, default=False)
+    pixels_note: Mapped[str] = mapped_column(String(512), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
 
     __table_args__ = (Index("ix_element_asset_cat", "asset_id", "category"),)
@@ -110,6 +116,7 @@ class Evidence(Base):
     final_score: Mapped[float] = mapped_column(Float, default=0.0)         # sim×geo + 元数据/水印加分
     risk_level: Mapped[str] = mapped_column(String(16), default="low")
     rationale: Mapped[str] = mapped_column(Text, default="")               # 给法务读的判定依据
+    candidate_brand: Mapped[str] = mapped_column(String(128), default="")  # 命中的是哪个品牌的参照
     trace: Mapped[dict] = mapped_column(JSON, default=dict)                # agent 工具序列回放
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
 

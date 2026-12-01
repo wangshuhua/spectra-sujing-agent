@@ -37,6 +37,7 @@ from api.risk.router import router as RiskRouter              # L4 定级 / L5 �
 from api.review.router import router as ReviewRouter          # 复核 → 判例 → RL
 from api.agent.router import router as AgentRouter            # Agent 工具箱与引擎
 from api.mineru.router import router as MineruRouter          # MinerU 兼容层（R6）
+from api.ui.router import router as UIRouter                  # 演示 UI（只读 BFF + 静态页）
 
 # =====================================================================
 # 后续新增业务模块在此注册：
@@ -68,7 +69,7 @@ app.add_middleware(
 )
 
 for _router in (HealthRouter, BatchRouter, DecomposeRouter, RetrievalRouter,
-                GraphRouter, RiskRouter, ReviewRouter, AgentRouter, MineruRouter):
+                GraphRouter, RiskRouter, ReviewRouter, AgentRouter, MineruRouter, UIRouter):
     app.include_router(_router)
 
 

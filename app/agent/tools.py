@@ -26,20 +26,52 @@ logger = logging.getLogger(__name__)
 # 六个工具实现
 # ---------------------------------------------------------------------------
 def image_search(layer: ElementLayer, category_filter: str = "", top_k: int = 10,
-                 **_: Any) -> Dict[str, Any]:
-    """在向量账里重查一遍（可带标量过滤）。灰色带最常见的"换查法"第一步。"""
+                 scope: str = "all", **_: Any) -> Dict[str, Any]:
+    """在向量账里重查一遍（可带标量过滤）。灰色带最常见的"换查法"第一刀。
+
+    ★ 修的是智能体自己抓出来的缺陷（153 实测 2026-12-01）：
+      原先直接拿全库 top_k，返回的是"查询元素自己 + 4 条同源重复副本"，
+      5 条 score **全是 1.0**、crop_ratio 全同。这种结果零区分度，
+      还让智能体据此得出"1.0 是同源副本互撞"的正确结论 —— 也就是说
+      **工具有意无意地把最没价值的候选喂给了决策方**。
+      所以这里：① 排除自查；② 底库参照单独一路并标注身份（举证用）；
+      ③ 如实带回 `self_excluded`，让调用方知道有人被排除了、不是漏召回。
+
+    scope: all | reference | library —— 智能体可以显式换查法（对应 skill 的话术）。
+    """
     from config import COLL_DINO
-    from app.retrieval.service import _query_vector
+    from app.retrieval.library import load_reference_pool
+    from app.retrieval.service import _query_vector, reference_recall
 
     expr = ""
     if category_filter:
         expr = f'category == "{category_filter}"'
-    hits = vector_gateway().search(COLL_DINO, _query_vector(layer, "dino"), top_k=top_k, expr=expr)
-    return {"tool": "image_search", "count": len(hits),
-            "candidates": [{"element_id": h["id"], "score": round(h["score"], 4),
-                            "thumbnail_key": f"seed://{h['id']}/thumb.png", "meta": h.get("meta") or {}}
-                           for h in hits],
-            "expr": expr}
+    pool = load_reference_pool() if scope in ("all", "reference") else {}
+    ref_dino, _ref_clip = (reference_recall(layer, pool, top_k=top_k)
+                           if pool else ([], []))
+    hits = vector_gateway().search(COLL_DINO, _query_vector(layer, "dino"),
+                                   top_k=top_k * 3, expr=expr)
+    self_excluded = sum(1 for h in hits if h["id"] == layer.element_id)
+    ref_ids = {h.element_id for h in ref_dino}
+    lib = [{"element_id": h["id"], "score": round(h["score"], 4),
+            "candidate_kind": "library",
+            "thumbnail_key": f"element://{h['id']}", "meta": h.get("meta") or {}}
+           for h in hits if h["id"] != layer.element_id and h["id"] not in ref_ids]
+    refs = [{"element_id": h.element_id, "score": round(h.score, 4),
+             "candidate_kind": "reference",
+             "brand": (h.meta or {}).get("brand", ""),
+             "source_url": (h.meta or {}).get("source_url", ""),
+             "source_domain": (h.meta or {}).get("source_domain", ""),
+             "thumbnail_key": (h.meta or {}).get("candidate_thumbnail_key", "")
+             or f"element://{h.element_id}", "meta": h.meta or {}}
+            for h in ref_dino]
+    picked = (refs if scope == "reference" else refs + lib)
+    return {"tool": "image_search", "scope": scope, "count": len(picked[:top_k]),
+            "self_excluded": self_excluded,        # 自查命中被排除（入库自检，不是证据）
+            "reference_hits": len(refs), "library_hits": len(lib),
+            "candidates": picked[:top_k], "expr": expr,
+            "note": "reference=底库品牌参照（举证'比中了权利方哪张图'）；"
+                    "library=库内/外部素材；两者法律含义不同，不要混着解读"}
 
 
 def crop_element(layer: ElementLayer, expand: float = 1.0, **_: Any) -> Dict[str, Any]:
@@ -100,8 +132,14 @@ _INT = {"type": "integer"}
 
 TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
     "image_search": {
-        "description": "在向量库重新检索该元素（可按元素类别加标量过滤）。用于换查法重召回。",
-        "parameters": {"type": "object", "properties": {"category_filter": _STR, "top_k": _INT},
+        "description": "在向量库重新检索该元素（可按元素类别加标量过滤）。用于换查法重召回。"
+                       "scope=reference 只看底库品牌参照（举证用）、"
+                       "library 只看库内/外部素材、all 两路都看（默认）。"
+                       "自查命中会被排除并以 self_excluded 如实上报。",
+        "parameters": {"type": "object",
+                       "properties": {"category_filter": _STR, "top_k": _INT,
+                                      "scope": {"type": "string",
+                                                "enum": ["all", "reference", "library"]}},
                        "required": []},
     },
     "crop_element": {

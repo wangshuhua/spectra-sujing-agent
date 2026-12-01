@@ -8,7 +8,8 @@
 CPU 兜底路线（R9）：MobileSAM / FastSAM；边界质量优先：SAM-HQ。
 
 伪代码语义：按 bbox 生成**羽化椭圆 mask**（0/1 + 边界过渡带），
-并合成 RGBA（RGB 取原图均值近似、A = mask）→ 下游"元素图层"有真实可用的 png 产物。
+并合成 RGBA（RGB = 原图真实像素裁切、A = mask）→ 下游"元素图层"有真实可用的 png 产物，
+且**含真实像素内容**（否则真双塔下向量会全部塌缩，见 render_rgba_png）。
 """
 from __future__ import annotations
 
@@ -63,16 +64,54 @@ class StubSAM2:
         img.save(out_path)
         return out_path
 
-    def render_rgba_png(self, item: dict, out_path: str, base_color=(180, 180, 190)) -> str:
-        """伪 RGBA 图层：椭圆不透明、外部透明。真实实现为原图 RGB × mask alpha。"""
+    def render_rgba_png(self, item: dict, out_path: str, base_color=(180, 180, 190),
+                        source_path: str = "") -> str:
+        """伪 RGBA 图层 = **原图真实像素** × 椭圆 alpha。
+
+        ★ 为什么必须带 source_path（曾经的红线）：
+          旧实现把 RGB 涂成固定 base_color 的纯色椭圆，元素子图不含任何原图信息。
+          embed 双塔换成真模型后，所有纯色子图 cos≈1.0 → 检索侧表现为
+          "不同元素的向量彼此全等、真实品牌参照一条都召不回"。
+          几何近似（椭圆 vs 真 mask）可以接受，像素内容不能是假的。
+
+        source_path 缺失/读不到时退回纯色（分解链不中断），并打 warning：
+        这条元素的向量不可用于相似度判同。
+        """
         from PIL import Image, ImageDraw
 
-        w = max(1, int(item["bbox"]["w"]))
-        h = max(1, int(item["bbox"]["h"]))
-        rgba = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(rgba)
+        bbox = item["bbox"]
+        w = max(1, int(bbox["w"]))
+        h = max(1, int(bbox["h"]))
+
+        rgb = None
+        if source_path:
+            try:
+                with Image.open(source_path) as src:
+                    src = src.convert("RGB")
+                    x1 = max(0, int(round(float(bbox["x"]))))
+                    y1 = max(0, int(round(float(bbox["y"]))))
+                    x2 = min(src.width, x1 + w)
+                    y2 = min(src.height, y1 + h)
+                    if x2 - x1 >= 8 and y2 - y1 >= 8:
+                        rgb = src.crop((x1, y1, x2, y2))
+                        w, h = rgb.size
+            except Exception as exc:      # noqa: BLE001  原图不可读不阻塞分解
+                logger.warning("[stub-sam2] 原图裁切失败 %s bbox=%s：%s",
+                               source_path, bbox, exc)
+                rgb = None
+        if rgb is None:
+            logger.warning("[stub-sam2] 元素无原图底色可用（纯色退化，向量不可判同）bbox=%s",
+                           bbox)
+
+        alpha = Image.new("L", (w, h), 0)
         pad = item["mask_rle"]["feather_px"]
-        r, g, b = base_color
-        draw.ellipse([pad, pad, w - pad, h - pad], fill=(r, g, b, 255))
+        ImageDraw.Draw(alpha).ellipse([pad, pad, w - pad, h - pad], fill=255)
+
+        if rgb is None:
+            rgba = Image.new("RGBA", (w, h), base_color + (0,))
+            rgba.putalpha(alpha)
+        else:
+            rgba = rgb.convert("RGBA")
+            rgba.putalpha(alpha)
         rgba.save(out_path)
         return out_path

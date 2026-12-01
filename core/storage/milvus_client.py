@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import threading
 from pathlib import Path
@@ -36,7 +37,8 @@ logger = logging.getLogger(__name__)
 class VectorGateway:
     """统一向量读写：upsert / search / delete / count。"""
 
-    def __init__(self) -> None:
+    def __init__(self, mock_root: str | Path | None = None) -> None:
+        """``mock_root`` 仅供测试/离线脚本复现"新进程"口径；None 时走 MILVUS_MOCK_DIR。"""
         self.backend = VECTOR_BACKEND          # milvus | pgvector | mock
         self._lock = threading.RLock()
         self._mock: Dict[str, Dict[str, np.ndarray]] = {c: {} for c in COLLECTIONS}
@@ -45,7 +47,7 @@ class VectorGateway:
         # 判源信息必须**另存**，否则读回来无法分辨真伪，见 stored_vector_is_pseudo()。
         self._mock_pseudo: Dict[str, Dict[str, bool]] = {c: {} for c in COLLECTIONS}
         self._client = None
-        self.mock_root = Path(MILVUS_MOCK_DIR)
+        self.mock_root = Path(mock_root) if mock_root is not None else Path(MILVUS_MOCK_DIR)
 
         if self.backend == "milvus":
             self._connect_milvus()
@@ -277,11 +279,25 @@ class VectorGateway:
         for coll, store in self._mock.items():
             if not store:
                 continue
+            # ★ meta 必须一起落盘。早前只存 pks/vecs/pseudo：
+            #   brand / category / batch_id / source_domain / source_url 这些标量
+            #   只在写入它的那个进程内存里活着，进程一退就没了。
+            #   后果一：跨进程读（seed 脚本写入 → app 容器读取）拿到 meta={}，
+            #         证据的"来源域名/可核对 URL/是否版权图库"全空，
+            #         检索结果只剩 seed://<id>，法务无从核对；
+            #   后果二：search 的 filter_fn 靠 meta 过滤（按 batch_id/category 检索）
+            #         在重载后恒不命中 —— 静默返回空召回，看起来像"库里没数据"。
+            #   真 Milvus / pgvector 后端把标量存在行里，没有这个问题，
+            #   所以这个坑只在 mock 后端会暴露 —— 但演示与验证恰恰跑在 mock 上。
+            metas = np.array(
+                [json.dumps(self._mock_meta[coll].get(k, {}), ensure_ascii=False)
+                 for k in store], dtype=object)
             np.savez_compressed(
                 self.mock_root / f"{coll}.npz",
                 pks=np.array(list(store.keys()), dtype=object),
                 vecs=np.stack(list(store.values())),
                 pseudo=np.array([self._mock_pseudo[coll].get(k, False) for k in store], dtype=bool),
+                metas=metas,
             )
 
     def _load_mock(self) -> None:
@@ -296,9 +312,15 @@ class VectorGateway:
                     # 本来就全是 stub 时期写的，宁可多算一次真值重算，
                     # 也不能把伪向量当真的复用（那才是真正的串味方向）。
                     pseudo = list(data["pseudo"]) if "pseudo" in data else [True] * len(pks)
-                for pk, v, ps in zip(pks, vecs, pseudo):
+                    metas = list(data["metas"]) if "metas" in data else [None] * len(pks)
+                for pk, v, ps, mt in zip(pks, vecs, pseudo, metas):
                     self._mock[coll][str(pk)] = v
                     self._mock_pseudo[coll][str(pk)] = bool(ps)
+                    if mt:
+                        try:
+                            self._mock_meta[coll][str(pk)] = json.loads(str(mt))
+                        except Exception:      # noqa: BLE001  meta 坏了不影响向量可用
+                            logger.warning("mock 标量 meta 解析失败 %s/%s", coll, pk)
                 logger.info("载入 mock 向量：%s %d 条", coll, len(pks))
             except Exception as exc:
                 logger.warning("mock 向量载入失败 %s: %s", fp, exc)

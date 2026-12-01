@@ -185,3 +185,34 @@ def test_skill_manifest_documents_both_contracts():
 
     contract = hermes_skill_manifest()["engine_contract"]
     assert "/v1/chat/completions" in contract and "session/new" in contract
+
+
+def test_hermes_prompt_carries_reachable_api_base():
+    """提示词必须带上**智能体可达**的业务 API 基址。
+
+    踩过的坑（153）：提示词只给工具名，智能体自己猜 `127.0.0.1:8080`。
+    Hermes 在 bridge 网络、spectra-app 是 host 网络 —— 那个回环是容器自己的
+    命名空间，curl 恒 (7) 连接失败，整轮预算耗在排查端口上，一个工具都没调到。
+    """
+    import inspect
+
+    from app.agent.orchestrator import HERMES_PROMPT_TPL, hermes_api_base
+
+    assert "{api_base}" in HERMES_PROMPT_TPL, "基址必须模板化（可覆盖），不能只写在注释里"
+    base = hermes_api_base()
+    assert base.startswith("http://")
+    assert "127.0.0.1" not in base and "localhost" not in base, \
+        "默认值不能是容器内不可达的回环地址"
+    src = inspect.getsource(hermes_api_base)
+    assert "HERMES_API_BASE_PUBLIC" in src
+
+
+def test_hermes_prompt_template_formats_without_keyerror():
+    from app.agent.orchestrator import HERMES_PROMPT_TPL, hermes_api_base
+
+    out = HERMES_PROMPT_TPL.format(
+        element_id="e_1", category="标识", brand="NIKE", conf=0.51, score=0.07,
+        sim=0.94, geo=0.07, matches=3, round_no=1, budget=3,
+        tools="image_search, crop_element", api_base=hermes_api_base())
+    assert "/agent/tools/<工具名>" in out
+    assert "e_1" in out

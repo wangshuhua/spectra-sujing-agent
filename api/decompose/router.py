@@ -63,6 +63,10 @@ def _to_layer(e: Element) -> ElementLayer:
         brand=e.brand, source_domain=e.source_domain, dino_fingerprint=e.dino_fingerprint,
         clip_fingerprint=e.clip_fingerprint, is_copyright_stock=e.is_copyright_stock,
         license_status=e.license_status, is_manual_fixed=e.is_manual_fixed, reviewer=e.reviewer,
+        # 诚实标记：给 UI / agent 用。pixels_degraded=True 的元素**不在向量库里**，
+        # 对它做"没查到"的解读是错的 —— 它根本没被比对过。
+        extra={"pixels_degraded": bool(getattr(e, "pixels_degraded", False)),
+               "pixels_note": getattr(e, "pixels_note", "") or ""},
     )
 
 

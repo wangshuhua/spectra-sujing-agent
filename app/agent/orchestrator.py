@@ -162,6 +162,12 @@ def _judge(tool_name: str, observed: Dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 # 路线 2：Hermes（可选增强）
 # ---------------------------------------------------------------------------
+# ★ 必须把**业务 API 的可达基址**写进提示词。
+#   踩过的坑（153 实测）：只给工具名、不给地址，智能体自己猜 `127.0.0.1:8080`。
+#   它在 bridge 网络里，那个回环是它自己的命名空间 → curl (7) 连接失败，
+#   于是它花掉整轮预算去排查端口，一个工具都没调到（护栏倒是守住了：
+#   它如实报"未取得数据"、没有编造分数）。
+#   结论：跨网络形态下，地址属于任务契约的一部分，不能指望模型猜对。
 HERMES_PROMPT_TPL = """你是素材版权检索助手（profile=spectra_retrieval_agent）。
 当前元素落在灰色带（相似度 0.70~0.90），需要你决定**换哪种查法**把它推出手 uncertain 区间。
 
@@ -170,9 +176,26 @@ HERMES_PROMPT_TPL = """你是素材版权检索助手（profile=spectra_retrieva
 已用轮次：{round_no}/{budget}（每元素 ≤3 轮，单张 ≤15s）
 可用工具（只能选一个）：{tools}
 
+工具调用方式（**照这个地址调，不要用 127.0.0.1**，业务 API 在宿主机网络）：
+  curl -s -X POST {api_base}/agent/tools/<工具名> \
+    -H 'Content-Type: application/json' \
+    -d '{{"element_id":"{element_id}","engine":"hermes","params":{{...}}}}'
+
 输出 JSON（不要多余文字）：
 {{"tool":"<工具名>","args":{{...}},"judgement":"<一句话理由：这是'没有来源'还是'可修复的失配'>"}}
 """
+
+
+def hermes_api_base() -> str:
+    """智能体侧可达的业务 API 基址。
+
+    默认取 docker0 网关（172.17.0.1）：Hermes 在 bridge 网络、spectra-app 在
+    host 网络，容器里的 127.0.0.1 打不到宿主服务。compose 网络重建后 bridge
+    网段可能变（192.168.x.1），所以留 HERMES_API_BASE_PUBLIC 覆盖位。
+    """
+    import os
+
+    return (os.environ.get("HERMES_API_BASE_PUBLIC") or "http://172.17.0.1:8080").rstrip("/")
 
 
 def _run_hermes(layer: ElementLayer, result: RetrievalResult, budget: int, started: float,
@@ -192,7 +215,7 @@ def _run_hermes(layer: ElementLayer, result: RetrievalResult, budget: int, start
             element_id=layer.element_id, category=layer.category, brand=layer.brand or "未识别",
             conf=layer.conf, score=best.final_score, sim=best.sim_global,
             geo=best.geo_inlier_ratio, matches=best.feat_matches, round_no=round_no, budget=budget,
-            tools=", ".join(TOOL_NAMES))
+            tools=", ".join(TOOL_NAMES), api_base=hermes_api_base())
         submit = htc.submit_task(prompt, user_id=layer.element_id)
         finished, info, reply = htc.wait_task(submit["task_id"],
                                               total_timeout=AGENT_MAX_SECONDS_PER_IMAGE)

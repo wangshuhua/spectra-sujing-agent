@@ -20,13 +20,14 @@ from typing import Dict, List, Optional
 
 from sqlalchemy import select
 
-from config import mock_mode
+from config import COLL_DINO, mock_mode
 from contexts import ctx_batch_id, ctx_run_id
 from core.contracts import BatchSummary, ElementLayer, RetrievalResult
 from app.decompose.service import create_batch, decompose_asset, ingest_zip
 from app.embed.service import embed_elements, ensure_model_registry
 from app.graph.writer import write_element_graph
 from app.queue.service import enqueue, run_pipeline
+from app.retrieval.library import load_reference_pool
 from app.retrieval.service import retrieve_batch
 from app.risk.exporter import export_agent_trace_csv, export_evidence_csv, export_report
 from app.risk.service import combine_asset, persist_evidences, write_asset_risk
@@ -45,6 +46,12 @@ def run_batch(name: str, zip_bytes: bytes, enable_agent: bool = True,
     ctx_run_id.set(run_id)
     ensure_model_registry()
 
+    # 候选池：调用方没显式给 seed_pool 时，默认拿**底库参照**当候选
+    # （否则 seed_pool 恒空 → 证据来源全是 seed://<id> 占位，
+    #   真实图库来源/域名一条都出不来，详见 app/retrieval/library.py 头注）
+    if seed_pool is None:
+        seed_pool = load_reference_pool()
+
     # L1
     batch_id = create_batch(name, zip_bytes)
     asset_ids = ingest_zip(batch_id, zip_bytes)
@@ -53,11 +60,22 @@ def run_batch(name: str, zip_bytes: bytes, enable_agent: bool = True,
     all_layers: List[ElementLayer] = []
     results_by_asset: Dict[str, List[RetrievalResult]] = {}
 
+    embed_counts: Dict[str, int] = {"skipped_no_pixels": 0, "skipped_embed_failed": 0,
+                                    COLL_DINO: 0}
+
     def handle(asset_id: str) -> None:
         layers = decompose_asset(asset_id, run_id=run_id)
         if layers:
-            embed_elements(layers)
-            res = retrieve_batch(layers, seed_pool=seed_pool, enable_agent=enable_agent)
+            counts = embed_elements(layers)
+            # 逐元素跳过的计数在**这里**聚合（embed_elements 内部已按元素记账）
+            for k in ("skipped_no_pixels", "skipped_embed_failed", COLL_DINO):
+                embed_counts[k] += int(counts.get(k, 0) or 0)
+            # 只检索**真的进了向量库**的元素：被跳过的元素没有查询向量，
+            # 让它参与检索只会产出 similarity=0 的假证据（污染判同台账）。
+            embedded_ids = set(counts.get("embedded_ids") or [])
+            target = [l for l in layers if not l.extra.get("pixels_degraded")] \
+                if not embedded_ids else [l for l in layers if l.element_id in embedded_ids]
+            res = retrieve_batch(target, seed_pool=seed_pool, enable_agent=enable_agent)
             all_layers.extend(layers)
             results_by_asset[asset_id] = res
 
@@ -89,6 +107,9 @@ def run_batch(name: str, zip_bytes: bytes, enable_agent: bool = True,
     summary = BatchSummary(
         batch_id=batch_id, asset_total=len(asset_ids), element_total=len(all_layers),
         evidence_total=evidence_rows, risk_counts=risk_counts, manual_count=manual_count,
+        skipped_no_pixels=embed_counts["skipped_no_pixels"],
+        skipped_embed_failed=embed_counts["skipped_embed_failed"],
+        embedded_total=embed_counts[COLL_DINO],
         elapsed_seconds=round(time.time() - started, 3), mock_mode=mock_mode(),
     )
     exports = {}

@@ -221,3 +221,74 @@ def test_agent_trace_persisted(layer):
     finally:
         s.close()
     assert len(after) >= len(before)
+
+
+def test_image_search_excludes_self_and_separates_reference(monkeypatch):
+    """agent 工具 image_search 不许把"自己 + 同源副本"当成 top5 交回去。
+
+    153 实测（2026-12-01）：智能体真调该工具拿到 top5 **全是 score=1.0**、
+    其中第 5 位就是查询元素自己，其余 4 条 crop_ratio 与它完全相同
+    （同源重复副本）。它据此判定"这个 1.0 没有区分度"——判对了，
+    但责任在工具：把最没价值的候选喂给了决策方。
+    """
+    from core.contracts import BBox, ElementLayer
+    import app.agent.tools as tools
+
+    layer = ElementLayer(element_id="e_q", asset_id="a", batch_id="b", category="标识",
+                         bbox=BBox(x=0, y=0, w=10, h=10), crop_ratio=0.121817,
+                         source_path="logo", rgba_key="b/e_q/rgba.png")
+    monkeypatch.setattr(tools, "vector_gateway", lambda: _VG())
+    monkeypatch.setattr("app.retrieval.service._query_vector", lambda l, w: [0.0] * 4)
+    monkeypatch.setattr("app.retrieval.library.load_reference_pool", lambda *a, **k: {})
+
+    out = tools.image_search(layer, top_k=5)
+    ids = [c["element_id"] for c in out["candidates"]]
+    assert "e_q" not in ids, "自查命中必须排除"
+    assert out["self_excluded"] == 1, "排除动作要如实上报，不能静默"
+    assert out["reference_hits"] == 0 and out["library_hits"] == 6
+    assert all(c["candidate_kind"] == "library" for c in out["candidates"])
+    # top_k 收口：不再出现"5 条全 1.0 且包含自己"
+    assert len(out["candidates"]) == 5
+
+
+def test_image_search_scope_reference_marks_brand(monkeypatch):
+    from core.contracts import BBox, ElementLayer
+    import app.agent.tools as tools
+    import app.retrieval.service as svc
+
+    layer = ElementLayer(element_id="e_q", asset_id="a", batch_id="b", category="标识",
+                         bbox=BBox(x=0, y=0, w=10, h=10), crop_ratio=0.01, source_path="logo")
+    ref = ElementLayer(
+        element_id="ref_nike#e1", asset_id="ref_nike", batch_id="ref_brands",
+        category="标识", bbox=BBox(x=0, y=0, w=9, h=9), crop_ratio=0.01, source_path="logo",
+        rgba_key="ref_brands/nike#e1/rgba.png", brand="NIKE", source_domain="www.gettyimages.com",
+        extra={"reference": True, "source_url": "https://www.gettyimages.com/detail/24817503",
+               "candidate_thumbnail_key": "ref_brands/nike#e1/rgba.png"})
+    monkeypatch.setattr(tools, "vector_gateway", lambda: _VG())
+    monkeypatch.setattr("app.retrieval.service._query_vector", lambda l, w: [0.0] * 4)
+    monkeypatch.setattr("app.retrieval.library.load_reference_pool",
+                        lambda *a, **k: {ref.element_id: ref})
+    monkeypatch.setattr(svc, "vector_gateway", lambda: _VG())
+
+    out = tools.image_search(layer, top_k=5, scope="reference")
+    assert out["scope"] == "reference"
+    assert out["count"] == 1 and out["reference_hits"] == 1
+    c = out["candidates"][0]
+    assert c["candidate_kind"] == "reference" and c["brand"] == "NIKE"
+    assert c["source_domain"] == "www.gettyimages.com"
+    assert c["thumbnail_key"] == "ref_brands/nike#e1/rgba.png"
+
+
+class _VG:
+    """查询元素自己 + 4 条同源副本占满 top_k（复现 153 的实际返回形态）。"""
+
+    def search(self, collection, vector, top_k=20, expr="", filter_fn=None):
+        ids = ["e_q"] + [f"e_dup{i}" for i in range(6)]
+        return [{"id": i, "score": 1.0, "meta": {"crop_ratio": 0.121817}} for i in ids[:top_k]]
+
+    def peek(self, collection, pk):
+        import numpy as np
+        return np.ones(4, dtype="float32")
+
+    def count(self, collection):
+        return 10

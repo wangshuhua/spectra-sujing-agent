@@ -293,6 +293,22 @@ _TEXT_EMBED_BASE_RAW = _s("TEXT_EMBED_BASE").rstrip("/")
 TEXT_EMBED_BASE = _TEXT_EMBED_BASE_RAW
 TEXT_EMBED_USE_REAL = _b("TEXT_EMBED_USE_REAL", bool(_TEXT_EMBED_BASE_RAW))
 
+# 检测 / 分割：153 上 spectra-gdino(:8091) 与 spectra-sam(:8090) 已用真权重跑通。
+# ★ 这两路是"检索召不回真品牌"的真凶：stub 检测器不看像素，把 logo 框划在白底上，
+#   于是元素子图 = 纯白，真双塔算出的向量彼此高度相似、真参照一条都召不回
+#   （详见 core/models/http_vision.py 头注的实测数据）。
+# 默认关：没配 BASE 就是 stub（不假装真跑）。配了 BASE 且未显式关闭 → 该能力位走真服务。
+_DETECTOR_BASE_RAW = _s("DETECTOR_BASE").rstrip("/")
+_SEGMENTER_BASE_RAW = _s("SEGMENTER_BASE").rstrip("/")
+DETECTOR_BASE = _DETECTOR_BASE_RAW
+SEGMENTER_BASE = _SEGMENTER_BASE_RAW
+DETECTOR_USE_REAL = _b("DETECTOR_USE_REAL", bool(_DETECTOR_BASE_RAW))
+SEGMENTER_USE_REAL = _b("SEGMENTER_USE_REAL", bool(_SEGMENTER_BASE_RAW))
+# 检测阈值：0.25/0.25 是 153 上真服务实测口径（logo_nike 的 brand logo 框 score=0.56，
+# 真水印文字框在 0.26~0.34）。再低会把白底噪声框放进来，再高会漏小 logo。
+DETECTOR_BOX_THRESHOLD = _f("DETECTOR_BOX_THRESHOLD", 0.25)
+DETECTOR_TEXT_THRESHOLD = _f("DETECTOR_TEXT_THRESHOLD", 0.25)
+
 # 各能力位注册表（registry_key → 模型标识），写入 model_ver 表防"换模型串味"
 MODEL_REGISTRY: Dict[str, Dict[str, Any]] = {
     "detector":   {"model_id": "grounding_dino_1_5", "dim": 0,    "metric": "",       "version": "1.5.0-stub"},
@@ -318,6 +334,10 @@ def _capability_real(registry_key: Optional[str]) -> bool:
         return TEXT_EMBED_USE_REAL and bool(TEXT_EMBED_BASE)
     if registry_key == "matcher":
         return LOFTR_USE_REAL and bool(LOFTR_BASE)
+    if registry_key == "detector":
+        return DETECTOR_USE_REAL and bool(DETECTOR_BASE)
+    if registry_key == "segmenter":
+        return SEGMENTER_USE_REAL and bool(SEGMENTER_BASE)
     return False
 
 

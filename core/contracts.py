@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from typing import Any, ClassVar, Dict, List, Literal, Optional
+from typing import Any, ClassVar, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, Field
 
@@ -14,6 +14,9 @@ from config import ELEMENT_CATEGORIES, VECTOR_DIM
 Category = Literal["背景图", "人物", "商品", "标识", "水印文字"]
 SourcePath = Literal["text", "ocr", "body", "logo"]
 DomainType = Literal["copyright_stock", "social", "news", "other"]
+# Literal 不能在运行时取成员（3.12 也拿不到干净接口），所以枚举白名单单独声明，
+# Literal 由测试 test_domain_type_fallback 钉住与它一致。
+DOMAIN_TYPES: Tuple[str, ...] = ("copyright_stock", "social", "news", "other")
 RiskLevel = Literal["high", "mid", "low", "manual"]
 
 
@@ -95,13 +98,14 @@ class Evidence(BaseModel):
     rationale: str = ""
     trace: Dict[str, Any] = Field(default_factory=dict)
     candidate_thumbnail_key: str = ""  # 命中候选缩略图（MinIO），UI 显示"真查了"
+    candidate_brand: str = ""          # 命中候选的品牌（"这一条比中了谁家的图"）
 
     # ClassVar：类级常量，不是 pydantic 字段（否则每个 Evidence 都背一份列名）
     CSV_COLUMNS: ClassVar[List[str]] = [
         "evidence_id", "element_id", "source_url", "domain", "domain_type",
         "sim_global", "geo_inlier_ratio", "feat_matches", "watermark_hit",
         "exif_hit", "final_score", "risk_level", "rationale",
-        "candidate_thumbnail_key", "trace",
+        "candidate_thumbnail_key", "candidate_brand", "trace",
     ]
 
 
@@ -133,6 +137,11 @@ class RetrievalResult(BaseModel):
     agent_used: bool = False
     agent_engine: str = ""
     escalated_to_human: bool = False
+    # 检索过程自述（诚实面板用）：
+    #   self_hit        —— 自己的向量在库里查到了自己（入库自检，不算侵权证据）
+    #   candidates_compared —— 真正进入比对/出证据的外部候选数
+    #   recall_total    —— 双路召回去重后的候选池规模
+    extra: Dict[str, Any] = Field(default_factory=dict)
 
 
 class BatchSummary(BaseModel):
@@ -140,6 +149,12 @@ class BatchSummary(BaseModel):
     asset_total: int = 0
     element_total: int = 0
     evidence_total: int = 0
+    # 诚实计数：分解出的元素里有多少**没能进向量库**（因此不参与检索、不可能有证据）。
+    # 没有这两个字段，"27 元素 / 0 证据"就只能靠翻日志归因，
+    # 而对外看起来像是"检索召回差"。
+    skipped_no_pixels: int = 0
+    skipped_embed_failed: int = 0
+    embedded_total: int = 0
     risk_counts: Dict[str, int] = Field(default_factory=dict)
     manual_count: int = 0
     elapsed_seconds: float = 0.0

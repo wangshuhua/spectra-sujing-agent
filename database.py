@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+from typing import List
 from datetime import datetime
 
 from sqlalchemy import create_engine, event
@@ -53,12 +54,38 @@ def get_db():
         db_session.close()
 
 
+# 开发期补列清单：create_all 只建新表，**不会给已存在的表加列**。
+# 153 上的 SQLite 库已经累积了 11 个批次的历史数据，不能靠"删库重建"改表 ——
+# 那样会把"哪些批次是真的"这段过程证据一起抹掉。
+_ADDED_COLUMNS = (
+    ("element", "pixels_degraded", "BOOLEAN DEFAULT 0"),
+    ("element", "pixels_note", "VARCHAR(512) DEFAULT ''"),
+    ("evidence", "candidate_brand", "VARCHAR(128) DEFAULT ''"),
+)
+
+
+def _migrate_added_columns() -> List[str]:
+    """幂等补列；返回本次真正加上的列（用于日志，别把"已存在"报成"已迁移"）。"""
+    added: List[str] = []
+    with engine.begin() as conn:
+        for table, column, ddl in _ADDED_COLUMNS:
+            try:
+                conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+                added.append(f"{table}.{column}")
+            except Exception:      # noqa: BLE001  列已存在（重复启动）是唯一预期情况
+                pass
+    return added
+
+
 def init_db() -> None:
-    """开发期建表（生产用 sql/001_init.sql 走迁移）。幂等。"""
+    """开发期建表 + 补列（生产用 sql/001_init.sql 走迁移）。幂等。"""
     import model  # noqa: F401  确保模型注册到 Base.metadata
 
     Base.metadata.create_all(bind=engine)
-    logger.info("事实账表已就绪（backend=%s）", engine.url.get_backend_name())
+    added = _migrate_added_columns()
+    logger.info("事实账表已就绪（backend=%s）%s",
+                engine.url.get_backend_name(),
+                f"，补列 {added}" if added else "")
 
 
 @event.listens_for(Session, "do_orm_execute")

@@ -27,7 +27,7 @@ from api.risk.schemas import ExportRequest
 from config import MINIO_BUCKET_REPORTS
 from core.storage import minio_gateway
 from database import NoFilterSession
-from core.contracts import Evidence, RetrievalResult
+from core.contracts import DOMAIN_TYPES, Evidence, RetrievalResult
 from model import Asset, Element, Evidence as EvidenceORM
 from app.agent.trace import replay
 from app.risk.exporter import (export_agent_trace_csv, export_evidence_csv,
@@ -67,15 +67,39 @@ async def asset_risk(asset_id: str):
 
     results = _group_results(element_ids, rows)
     verdict = combine_asset(results)
+    # ★ 按 element_id 索引取**单个** RetrievalResult 去定级：
+    #   原先写的是 grade_element(_group_results([e.element_id], rows)) ——
+    #   传进去的是 **list**，而 grade_element 读的是 res.hits（单个对象）
+    #   → AttributeError: 'list' object has no attribute 'hits' → 整个接口 500。
+    #   只要该素材有元素就会炸（153 实测：智能体按 skill 调 /risk/asset/{id} 必现）。
+    #   顺带：原来每个元素都把全量 rows 重新分组一遍（N+1 次遍历），这里查一次表。
+    level_by_element = {r.element_id: grade_element(r) for r in results}
     return ok_response({
         "asset_id": asset_id, "filename": a.filename, "risk_level_saved": a.risk_level,
         "risk_level_recomputed": verdict["risk_level"], "rationale": verdict["rationale"],
         "element_levels": verdict["element_levels"], "compare_total": verdict["compare_total"],
         "elements": [{"element_id": e.element_id, "category": e.category,
-                      "level": grade_element(_group_results([e.element_id], rows)),
+                      "level": level_by_element.get(e.element_id, "low"),
                       "is_manual_fixed": e.is_manual_fixed} for e in elements],
         "disclaimer": DISCLAIMER,
     })
+
+
+# DB 的 domain_type 是裸 String(32)，而契约 Evidence 收的是 Literal 枚举。
+# 历史行/外部写库一旦落进 "stock"、"copyright" 这类近义值，pydantic 会直接
+# ValidationError → 整个 /risk/asset 接口 500（和 grade_element 传 list 那类
+# 故障同源：接口把"下游函数很挑"这件事当成不会发生）。这里兜底成 other，
+# 但**必须留 warning** —— 静默兜底会把数据脏掉这件事一起藏起来。
+_DOMAIN_FALLBACK = "other"
+
+
+def _safe_domain_type(value: str, *, evidence_id: str = "") -> str:
+    if value in DOMAIN_TYPES:
+        return value
+    logger.warning(
+        "证据 domain_type 取值不在枚举内，按 %r 兜底：evidence_id=%s value=%r",
+        _DOMAIN_FALLBACK, evidence_id, value)
+    return _DOMAIN_FALLBACK
 
 
 def _group_results(element_ids: List[str], rows) -> List[RetrievalResult]:
@@ -86,7 +110,9 @@ def _group_results(element_ids: List[str], rows) -> List[RetrievalResult]:
             continue
         by_el[r.element_id].append(Evidence(
             evidence_id=r.evidence_id, element_id=r.element_id, source_url=r.source_url,
-            domain=r.domain, domain_type=r.domain_type, sim_global=r.sim_global,
+            domain=r.domain,
+            domain_type=_safe_domain_type(r.domain_type, evidence_id=r.evidence_id),
+            sim_global=r.sim_global,
             geo_inlier_ratio=r.geo_inlier_ratio, feat_matches=r.feat_matches,
             watermark_hit=r.watermark_hit, exif_hit=r.exif_hit, final_score=r.final_score,
             risk_level=r.risk_level, rationale=r.rationale, trace=r.trace or {},

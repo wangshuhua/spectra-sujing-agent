@@ -11,6 +11,8 @@
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import logging
 import time
 from typing import Dict, List
@@ -32,7 +34,7 @@ from core.models.base import fingerprint
 from config import is_real_capability
 from database import NoFilterSession
 from model import Element, ModelVer
-from utils import dedupe_keep_order
+from utils import dedupe_keep_order, element_crop_bbox, resolve_element_pixels
 
 logger = logging.getLogger(__name__)
 
@@ -68,12 +70,19 @@ def active_version(registry_key: str) -> str:
 
 
 def embed_elements(layers: List[ElementLayer]) -> Dict[str, int]:
-    """双塔入库 + 词账登记。返回各 collection 写入计数。"""
+    """双塔入库 + 词账登记。返回各 collection 写入计数（含 skipped_* 诚实计数）。
+
+    ★ 计数字典除 collection 名外还含 `skipped_no_pixels` / `skipped_embed_failed`：
+      这两个数**必须**冒泡到 BatchSummary 与 UI。元素被跳过 = 该元素没有向量、
+      不参与检索、不可能产生证据 —— 如果只报"入库成功 N 条"，批次看起来就是绿的，
+      而实际闭环根本没跑（这正是"27 元素 / 0 证据"那轮被误读成召回能力差的原因）。
+    """
     dino, clip = get_embedder_dino(), get_embedder_clip()
     vec = vector_gateway()
     store = minio_gateway()
     kw = keyword_store()
-    counts = {COLL_DINO: 0, COLL_CLIP: 0, COLL_LOGO: 0}
+    counts = {COLL_DINO: 0, COLL_CLIP: 0, COLL_LOGO: 0,
+              "skipped_no_pixels": 0, "skipped_embed_failed": 0, "embedded_ids": []}
     dino_ver, clip_ver = active_version("embed_dino"), active_version("embed_clip")
 
     for layer in layers:
@@ -89,8 +98,53 @@ def embed_elements(layers: List[ElementLayer]) -> Dict[str, int]:
         if not (is_real_capability("embed_dino") and is_real_capability("embed_clip")):
             layer.dino_fingerprint, layer.clip_fingerprint = fp_dino, fp_clip
 
-        src = store.local_path(MINIO_BUCKET_ELEMENTS, layer.rgba_key) or (layer.rgba_key or layer.element_id)
-        bbox_t = (layer.bbox.x, layer.bbox.y, layer.bbox.w, layer.bbox.h)
+        # mock 模式下 key 恰好是 mock_root 下的相对路径，所以早前那句
+        #   `store.local_path(...) or rgba_key`
+        # 在本地"看起来能跑"，换到容器里（cwd ≠ mock_root）就变成把 key 当路径
+        # 递给模型服务。这里显式区分两种情况：key 真的能在 cwd 下读到（合成素材
+        # 的常见形态）就用它；否则 resolve 会给出**明确的**缺产物错误而不是模糊的
+        # "文件不存在"。绝不静默兜底成 key。
+        try:
+            src = (layer.rgba_key if (layer.rgba_key and Path(str(layer.rgba_key)).exists())
+                   else resolve_element_pixels(layer.rgba_key))
+        except FileNotFoundError as exc:
+            # 该元素没有可送的像素产物（常见原因：伪 OCR / 伪人体解析造的假框，
+            # 或分割服务判定该区域 mask 面积过低拒绝出图）。
+            # ★ 只能跳过**这一个元素**，绝不让异常冒到 pipeline.handle()：
+            #   那里是 asset 粒度的 try —— 一个假框会把这张图**所有**元素的
+            #   入库与检索一起带走，于是"元素落库 27 条、证据 0 条"。
+            counts["skipped_no_pixels"] += 1
+            layer.extra = dict(layer.extra or {}, pixels_degraded=True,
+                               degraded_reason=str(exc))
+            _mark_pixels_degraded(layer.element_id, str(exc))
+            logger.warning("元素 %s 跳过入库（无像素产物，category=%s，来源路=%s）：%s",
+                           layer.element_id, layer.category, layer.source_path, exc)
+            continue
+        # ★ 送检 bbox 必须按**送进去那份像素自己的坐标系**给：
+        #   rgba_key 指向的是 bbox 裁切后的子图（尺寸 = w×h），不是原图。
+        #   直接拿原图 bbox 去裁子图会裁到图外 → 服务 400 → 元素静默漏入库。
+        bbox_t = element_crop_bbox(layer.rgba_key,
+                                  (layer.bbox.x, layer.bbox.y, layer.bbox.w, layer.bbox.h))
+
+        # ★ "有像素文件"≠"有内容"。伪 OCR 常在高置信下框出图里**根本没有东西**的区域
+        #   （153 实测：conf=0.94 / brand=Shutterstock 的"水印文字"，裁出来纯色 std=0）。
+        #   这种子图照样能过 rgba_key 非空这道闸，进库后被真双塔编成同一类"空白向量"，
+        #   彼此 cos≈1.0 → 相似度失真（就是 _degenerate_check 报的那种塌缩），
+        #   还会带着高置信品牌标签出现在 UI 最前面，比"没有产物"更容易骗过人。
+        #   空白区域不进向量库，并在台账上写明原因。
+        blank = _blankness_of(src, (layer.bbox.x, layer.bbox.y,
+                                    layer.bbox.w, layer.bbox.h))
+        if blank is not None and blank <= BLANK_STD_THRESHOLD:
+            counts["skipped_no_pixels"] += 1
+            reason = (f"元素子图近乎空白（有效像素标准差 {blank:.2f} ≤ "
+                      f"{BLANK_STD_THRESHOLD}），无视觉内容可编码")
+            layer.extra = dict(layer.extra or {}, pixels_degraded=True,
+                               degraded_reason=reason)
+            _mark_pixels_degraded(layer.element_id, reason)
+            logger.warning("元素 %s 跳过入库（子图空白，category=%s，brand=%r，conf=%.2f，"
+                           "来源路=%s）：%s", layer.element_id, layer.category,
+                           layer.brand, layer.conf, layer.source_path, reason)
+            continue
 
         scalars = {
             "category": layer.category,
@@ -100,6 +154,10 @@ def embed_elements(layers: List[ElementLayer]) -> Dict[str, int]:
             "is_copyright_stock": layer.is_copyright_stock,
             "crop_ratio": layer.crop_ratio,
             "license_status": layer.license_status,
+            # 候选侧的"可核对身份"随向量一起存：检索命中时不必回表就能说出
+            # "这个候选是哪个品牌、像素产物在哪个 key"。底库参照由 seed_pool 补全，
+            # 但池外候选（重复入库的历史元素）也要能举证，否则 UI 只能显示一串 id。
+            "element_rgba_key": layer.rgba_key,
             "created_ts": int(time.time()),
         }
         try:
@@ -110,6 +168,7 @@ def embed_elements(layers: List[ElementLayer]) -> Dict[str, int]:
                        clip.embed_image(src, bbox_t, caption=layer.description or layer.ocr_text), clip_scalars)
             counts[COLL_CLIP] += 1
         except Exception as exc:
+            counts["skipped_embed_failed"] += 1
             logger.error("元素 %s 向量入库失败（只重跑该元素，§5.5）：%s", layer.element_id, exc)
             continue
 
@@ -132,9 +191,11 @@ def embed_elements(layers: List[ElementLayer]) -> Dict[str, int]:
             kw.index(doc_id, body_text, {"element_id": layer.element_id, "batch_id": layer.batch_id})
 
         _update_fingerprints(layer.element_id, fp_dino, fp_clip)
+        counts["embedded_ids"].append(layer.element_id)
 
     vec.save_mock()
-    logger.info("特征入库：%s（dim=%d metric=COSINE，幂等键 sha256+model_ver）", counts, VECTOR_DIM)
+    logger.info("特征入库：%s（dim=%d metric=COSINE，幂等键 sha256+model_ver，候选 %d）",
+                counts, VECTOR_DIM, len(layers))
     return counts
 
 
@@ -157,6 +218,62 @@ def index_seed_pool(seeds: List[dict]) -> int:
     vec.save_mock()
     logger.info("种子池入库 %d 条（R1：数据门禁优先于算法优化）", n)
     return n
+
+
+# 有效像素的标准差低于此值 → 判为"空白子图"（纯色/纯白）。
+# 取 2.0：真元素子图（哪怕整块同色 logo）实测 std 在 8 以上；
+# 空白/纯白区实测 0.00。留一个数量级的余量，避免把扁平色 logo 误杀。
+BLANK_STD_THRESHOLD = 2.0
+
+
+def _blankness_of(path: str, bbox: tuple = ()):
+    """元素"有效像素"（alpha>8）的 RGB 标准差；读不出来返回 None（不拦）。
+
+    用 alpha 过滤：RGBA 子图里 mask 外的区域恒为透明，若把它们算进来，
+    任何 mask 元素都会被判成"高方差有内容"，这道闸就形同虚设。
+
+    ★ bbox 兜底：像素产物有两种形态 ——
+      · L2 落盘的 `{batch}/{element}/rgba.png` 是 **bbox 裁切后**的子图（满幅即元素）
+      · SAM2 服务侧回传的是**整图尺寸**、mask 外透明的 RGBA
+      对后者只裁 bbox 会裁到图外 → 退化成按有效像素统计（alpha 已足够定位元素）。
+    """
+    try:
+        import numpy as np
+        from PIL import Image
+
+        with Image.open(path) as im:
+            arr = np.asarray(im.convert("RGBA"), dtype="float32")
+        h, w = arr.shape[:2]
+        if bbox and len(bbox) == 4:
+            x, y, bw, bh = (int(round(float(v))) for v in bbox)
+            x1, y1 = max(0, x), max(0, y)
+            x2, y2 = min(w, x + bw), min(h, y + bh)
+            if (x2 - x1) * (y2 - y1) >= 16:        # bbox 在图内才用它裁
+                arr = arr[y1:y2, x1:x2]
+                h, w = arr.shape[:2]
+        mask = arr[..., 3] > 8
+        if not mask.any():
+            return 0.0
+        rgb = arr[..., :3][mask]
+        return float(np.std(rgb))
+    except Exception:             # 依赖缺失/图损坏 → 不拦，交给后续 embed 自己报错
+        return None
+
+
+def _mark_pixels_degraded(element_id: str, reason: str) -> None:
+    """在事实账上标记"该元素没有真像素产物"（UI 明示"不可判同"，不静默）。"""
+    s = NoFilterSession()
+    try:
+        row = s.get(Element, element_id)
+        if row is not None:
+            row.pixels_degraded = True
+            row.pixels_note = (reason or "")[:500]
+            s.commit()
+    except Exception as exc:      # 标记失败只是少一条展示信息，不能盖住主流程结论
+        s.rollback()
+        logger.warning("标记 pixels_degraded 失败 element=%s：%s", element_id, exc)
+    finally:
+        s.close()
 
 
 def _update_fingerprints(element_id: str, fp_dino: str, fp_clip: str) -> None:

@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>素镜 SPECTRA · 素材版权风险反查</title>
+<style>
+  :root{
+    --bg:#0d1117;--panel:#161b22;--panel2:#1c2230;--line:#2a3140;--ink:#e6edf3;
+    --dim:#8b949e;--ok:#3fb950;--warn:#d29922;--bad:#f85149;--accent:#58a6ff;--chip:#21324a;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:14px/1.5 -apple-system,"PingFang SC","Microsoft YaHei",Segoe UI,Roboto,sans-serif}
+  header{display:flex;align-items:center;gap:14px;padding:12px 20px;
+    background:linear-gradient(90deg,#131a26,#0d1117);border-bottom:1px solid var(--line)}
+  header h1{font-size:16px;margin:0;font-weight:600;letter-spacing:.5px}
+  header .sub{color:var(--dim);font-size:12px}
+  .grow{flex:1}
+  .badge{font-size:12px;padding:2px 9px;border-radius:999px;border:1px solid var(--line);
+    background:var(--panel2);white-space:nowrap}
+  .badge.ok{color:var(--ok);border-color:#1d4d2b}
+  .badge.warn{color:var(--warn);border-color:#5b4413}
+  .badge.bad{color:var(--bad);border-color:#5c1f1d}
+  main{padding:16px 20px 40px;max-width:1680px;margin:0 auto}
+  .steps{display:flex;gap:8px;align-items:center;margin:6px 0 14px;flex-wrap:wrap}
+  .step{padding:6px 12px;border-radius:8px;background:var(--panel);border:1px solid var(--line);
+    color:var(--dim);font-size:12px;display:flex;align-items:center;gap:7px}
+  .step .n{width:17px;height:17px;border-radius:50%;background:#242c3b;display:grid;place-items:center;
+    font-size:11px;color:var(--ink)}
+  .step.active{color:var(--ink);border-color:var(--accent);background:#12233b}
+  .step.done{color:var(--ok);border-color:#1d4d2b}
+  .step.done .n{background:#1d4d2b;color:var(--ok)}
+  .arrow{color:#39414f}
+  .row{display:grid;gap:14px}
+  .row.top{grid-template-columns:290px 1fr}
+  .row.bottom{grid-template-columns:1fr 1fr;margin-top:14px}
+  @media(max-width:1180px){.row.top,.row.bottom{grid-template-columns:1fr}}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+  .card>h2{margin:0;padding:10px 14px;font-size:13px;font-weight:600;border-bottom:1px solid var(--line);
+    background:#141a24;display:flex;align-items:center;gap:8px}
+  .card>h2 .hint{color:var(--dim);font-weight:400;font-size:11px}
+  .bd{padding:12px 14px}
+  select,input[type=file],button,textarea{width:100%;background:var(--panel2);color:var(--ink);
+    border:1px solid var(--line);border-radius:7px;padding:7px 9px;font:inherit}
+  button{cursor:pointer}
+  button:hover:not(:disabled){border-color:var(--accent)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button.primary{background:#1f6feb;border-color:#1f6feb}
+  label{display:block;color:var(--dim);font-size:12px;margin:10px 0 4px}
+  .kv{display:flex;justify-content:space-between;gap:10px;padding:4px 0;border-bottom:1px dashed #222a37;
+    font-size:12px}
+  .kv:last-child{border-bottom:0}
+  .kv b{font-weight:600}
+  .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:var(--dim)}
+  .assets{display:flex;gap:8px;overflow-x:auto;padding-bottom:6px}
+  .asset{flex:0 0 132px;border:1px solid var(--line);border-radius:8px;overflow:hidden;cursor:pointer;
+    background:var(--panel2)}
+  .asset.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
+  .asset img{width:100%;height:96px;object-fit:cover;display:block;background:#000}
+  .asset .t{padding:5px 6px;font-size:11px;color:var(--dim);white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis}
+  .stage{position:relative;background:#05070b;border-radius:8px;overflow:hidden;
+    display:grid;place-items:center;min-height:430px}
+  .wrap{position:relative;display:inline-block}
+  .wrap img{display:block;max-width:100%;max-height:520px}
+  .box{position:absolute;border:2px solid var(--c);border-radius:2px;cursor:pointer;
+    transition:box-shadow .15s;background:rgba(0,0,0,0)}
+  .box:hover,.box.sel{box-shadow:0 0 0 2px #fff inset}
+  .box .tag{position:absolute;top:-19px;left:-2px;background:var(--c);color:#04070c;font-size:10px;
+    padding:1px 5px;border-radius:3px;white-space:nowrap;font-weight:600}
+  .elems{display:grid;grid-template-columns:repeat(auto-fill,minmax(122px,1fr));gap:9px}
+  .elem{border:1px solid var(--line);border-radius:8px;overflow:hidden;background:
+    repeating-conic-gradient(#20262f 0 25%,#171c24 0 50%) 0 0/14px 14px;cursor:pointer}
+  .elem.sel{border-color:var(--accent)}
+  .elem img{width:100%;height:88px;object-fit:contain;display:block}
+  .elem .t{padding:4px 6px;font-size:11px}
+  .elem .t .c{color:var(--dim)}
+  table{width:100%;border-collapse:collapse;font-size:12px}
+  th,td{padding:6px 8px;border-bottom:1px solid #222a37;text-align:left;vertical-align:top}
+  th{color:var(--dim);font-weight:500;background:#141a24;position:sticky;top:0}
+  .scroll{max-height:340px;overflow:auto}
+  .pill{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;border:1px solid var(--line)}
+  .p-high{color:var(--bad);border-color:#5c1f1d;background:#2a1517}
+  .p-manual{color:var(--warn);border-color:#5b4413;background:#2a2213}
+  .p-low{color:var(--ok);border-color:#1d4d2b;background:#132a19}
+  .score{font-family:ui-monospace,Menlo,monospace}
+  .log{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--dim);background:#0b0f16;
+    border:1px solid var(--line);border-radius:7px;padding:8px 10px;min-height:96px;max-height:190px;
+    overflow:auto;white-space:pre-wrap}
+  .empty{color:var(--dim);font-size:12px;padding:18px;text-align:center}
+  tr.grp td{background:#111725;color:#8b98ad;font-size:11px;letter-spacing:.4px;padding:6px 10px;border-top:1px solid var(--line);text-align:left}
+  .note{color:var(--warn);font-size:11px;margin-top:8px}
+  canvas{width:100%;height:340px;display:block}
+  .chk{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--dim);margin-top:10px}
+  .chk input{width:auto}
+</style>
+</head>
+<body>
+<header>
+  <h1>素镜 SPECTRA</h1>
+  <span class="sub">广告素材 · 细粒度元素分解 → 图谱化存储 → 混合检索取证</span>
+  <span class="grow"></span>
+  <span class="badge" id="b-engine">引擎 —</span>
+  <span class="badge" id="b-vector">向量 —</span>
+  <span class="badge" id="b-graph">图谱 —</span>
+  <span class="badge" id="b-models">模型 —</span>
+</header>
+<main>
+  <div class="steps" id="steps"></div>
+
+  <div class="row top">
+    <div class="card">
+      <h2>① 数据源 <span class="hint">选批次 → 选素材 → 逐元素取证</span></h2>
+      <div class="bd">
+        <label>批次</label>
+        <select id="sel-batch"></select>
+        <label>本地上传（走真实链路 /batch/upload）</label>
+        <input type="file" id="file" accept=".zip"/>
+        <button class="primary" id="btn-upload" style="margin-top:8px" disabled>上传并跑完整链路</button>
+        <div id="ov" style="margin-top:12px"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>② 素材与元素分解 <span class="hint">框=检测框，右侧为抠出的 RGBA 图层</span></h2>
+      <div class="bd">
+        <div class="assets" id="assets"></div>
+        <div class="row bottom" style="margin-top:12px;grid-template-columns:1.25fr 1fr">
+          <div>
+            <div class="stage" id="stage"><div class="empty">选择批次后点击左侧素材</div></div>
+          </div>
+          <div>
+            <div class="elems" id="elems"></div>
+            <div class="chk"><input type="checkbox" id="show-mask"/><label for="show-mask" style="margin:0">叠加 mask</label></div>
+            <div class="kv" id="elem-meta"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="row bottom">
+    <div class="card">
+      <h2>③ 元素图谱 <span class="hint">节点为真实元素图（/ui/image），边来自图库邻域查询</span></h2>
+      <div class="bd">
+        <canvas id="gcanvas"></canvas>
+        <div class="mono" id="gnote"></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>④ 检索取证结果 <span class="hint">相似度假设 → 几何校验 → 证据链定级</span></h2>
+      <div class="bd">
+        <div style="display:flex;gap:8px">
+          <button id="btn-search" disabled>对选中元素重新检索</button>
+          <button id="btn-agent" disabled>交 Agent 处置灰色带</button>
+        </div>
+        <div class="scroll" style="margin-top:10px"><table id="hits">
+          <thead><tr><th>元素</th><th>来源</th><th>相似度</th><th>几何</th><th>定级</th><th>依据</th></tr></thead>
+          <tbody></tbody></table></div>
+        <div class="log" id="log" style="margin-top:10px"></div>
+      </div>
+    </div>
+  </div>
+  <div class="note" id="honest"></div>
+</main>
+
+<script>
+const API = location.origin;
+const CAT_COLOR = {商品:'#58a6ff', 标识:'#f85149', 人物:'#d29922', 背景图:'#8b949e', 水印文字:'#bc8cff'};
+const S = {batch:'', asset:'', element:'', view:null, evidences:[]};
+const $ = id => document.getElementById(id);
+const say = (m) => { const l=$('log'); l.textContent += `[${new Date().toLocaleTimeString()}] ${m}\n`; l.scrollTop=l.scrollHeight; };
+const esc = s => String(s==null?'':s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+async function get(path){ const r = await fetch(API+path); const j = await r.json();
+  if(!j.isSuccess) throw new Error(j.errorMessage||path); return j.data; }
+async function post(path, body){ const r = await fetch(API+path,{method:'POST',
+    headers:{'Content-Type':'application/json'}, body:JSON.stringify(body||{})});
+  const j = await r.json(); if(!j.isSuccess) throw new Error(j.errorMessage||path); return j.data; }
+
+function step(state){ // state: 批次/素材/元素/取证 到位情况
+  const names = ['上传/选批次','元素分解','入库成图','混合检索','Agent 灰色带','取证定级'];
+  const done = [!!S.batch, !!(S.view&&S.view.elements.length), !!(S.view&&S.view.elements.length),
+                !!S.evidences.length, !!S.evidences.some(e=>e.agent_used), S.evidences.length>0];
+  $('steps').innerHTML = names.map((n,i)=>
+    `<div class="step ${done[i]?'done':(i&&done[i-1]&&!done[i]?'active':'')}">
+       <span class="n">${i+1}</span>${n}</div>`).join('<span class="arrow">→</span>');
+}
+
+async function boot(){
+  try{
+    const ov = await get('/ui/overview');
+    $('b-engine').textContent = 'Agent ' + ov.agent_engine;
+    $('b-engine').className = 'badge ' + (ov.agent_engine==='hermes'?'ok':(ov.agent_engine==='langgraph'?'warn':'bad'));
+    $('b-vector').textContent = '向量 ' + ov.vector_backend;
+    $('b-graph').textContent = '图谱 ' + ov.graph_backend;
+    const real = ov.deps.models_real;
+    $('b-models').textContent = real ? '模型 真实' : '模型 伪代码';
+    $('b-models').className = 'badge ' + (real?'ok':'warn');
+    $('ov').innerHTML = ['batch','asset','element','evidence'].map(k=>
+      `<div class="kv"><span>${({batch:'批次',asset:'素材',element:'元素',evidence:'证据条数'})[k]}</span><b>${ov.counts[k]}</b></div>`).join('');
+    $('honest').textContent = ov.not_real.length
+      ? '诚实面板：以下能力位当前未接真实后端 → ' + ov.not_real.join(', ')
+        + '（链路/契约/维度真实生效，分数不代表真实模型效果）' : '诚实面板：全部为真实后端';
+    const opts = ov.recent_batches.map(b=>`<option value="${b.batch_id}">${esc(b.name)} · ${b.asset_total}张 · ${b.uploaded_at}</option>`).join('');
+    $('sel-batch').innerHTML = opts || '<option value="">（还没有批次：先上传 ZIP 或跑 scripts/02_smoke_end_to_end.py）</option>';
+    if(ov.recent_batches.length){ S.batch = ov.recent_batches[0].batch_id; $('sel-batch').value = S.batch; await loadBatch(); }
+    step();
+  }catch(e){ say('启动失败：'+e.message); }
+}
+
+async function loadBatch(){
+  S.batch = $('sel-batch').value; S.asset=''; S.element=''; S.evidences=[];
+  if(!S.batch){ $('assets').innerHTML=''; $('stage').innerHTML='<div class="empty">无批次</div>'; return; }
+  try{
+    say('载入批次 ' + S.batch);
+    S.view = await get('/ui/batch/'+encodeURIComponent(S.batch));
+    $('assets').innerHTML = S.view.assets.map(a=>
+      `<div class="asset ${a.asset_id===S.asset?'sel':''}" data-id="${a.asset_id}">
+         <img loading="lazy" src="${a.image_url}"/><div class="t">${esc(a.filename)}</div></div>`).join('')
+      || '<div class="empty">本批次没有素材</div>';
+    $('assets').querySelectorAll('.asset').forEach(el=>el.onclick=()=>pickAsset(el.dataset.id));
+    $('gnote').textContent = `图谱：${S.view.graph.element_nodes} 个 Element 节点 · 后端 ${S.view.graph.backend} · ${S.view.graph.note}`;
+    if(S.view.assets.length) pickAsset(S.view.assets[0].asset_id);
+    step();
+  }catch(e){ say('批次载入失败：'+e.message); }
+}
+
+function pickAsset(id){
+  S.asset = id; S.element='';
+  $('assets').querySelectorAll('.asset').forEach(el=>el.classList.toggle('sel', el.dataset.id===id));
+  const a = S.view.assets.find(x=>x.asset_id===id);
+  const els = S.view.elements.filter(e=>e.asset_id===id);
+  say(`素材 ${a.filename} → 分解出 ${els.length} 个元素`);
+  $('stage').innerHTML = `<div class="wrap" id="wrap"><img id="bigimg" src="${a.image_url}"/></div>`;
+  $('bigimg').onload = drawBoxes;
+  $('elems').innerHTML = els.map(e=>
+    `<div class="elem ${e.element_id===S.element?'sel':''}" data-id="${e.element_id}">
+       <img loading="lazy" src="${e.rgba_url}"/>
+       <div class="t">${esc(e.category)}<br><span class="c mono">${e.source_path} · ${Number(e.conf).toFixed(2)}</span></div></div>`).join('')
+    || '<div class="empty">该素材没有元素记录</div>';
+  $('elems').querySelectorAll('.elem').forEach(el=>el.onclick=()=>pickElement(el.dataset.id));
+  drawBoxes(); step();
+}
+
+function drawBoxes(){
+  const wrap = $('wrap'); if(!wrap) return;
+  wrap.querySelectorAll('.box').forEach(b=>b.remove());
+  const img = $('bigimg');
+  const k = img.clientWidth / (img.naturalWidth||img.clientWidth);   // bbox 是像素坐标 → 按显示比例换算
+  const els = S.view.elements.filter(e=>e.asset_id===S.asset);
+  els.forEach(e=>{
+    const b = e.bbox||{}; if(!b.w) return;
+    const d = document.createElement('div');
+    d.className = 'box' + (e.element_id===S.element?' sel':'');
+    d.style.cssText = `left:${b.x*k}px;top:${b.y*k}px;width:${b.w*k}px;height:${b.h*k}px;--c:${CAT_COLOR[e.category]||'#58a6ff'}`;
+    d.innerHTML = `<span class="tag">${esc(e.category)} ${Number(e.conf).toFixed(2)}</span>`;
+    d.onclick = ()=>pickElement(e.element_id);
+    wrap.appendChild(d);
+    if($('show-mask').checked && e.mask_url){
+      const m = new Image(); m.src = e.mask_url;
+      m.style.cssText = `position:absolute;left:${b.x*k}px;top:${b.y*k}px;width:${b.w*k}px;height:${b.h*k}px;opacity:.45;pointer-events:none`;
+      wrap.appendChild(m);
+    }
+  });
+}
+
+async function pickElement(id){
+  S.element = id;
+  $('elems').querySelectorAll('.elem').forEach(el=>el.classList.toggle('sel', el.dataset.id===id));
+  drawBoxes();
+  $('btn-search').disabled = $('btn-agent').disabled = false;
+  try{
+    const d = await get('/ui/element/'+encodeURIComponent(id));
+    const e = d.element;
+    $('elem-meta').innerHTML = [
+      ['element_id', e.element_id], ['类别', e.category], ['来源路', e.source_path],
+      ['bbox', `${Math.round(e.bbox.x)},${Math.round(e.bbox.y)} ${Math.round(e.bbox.w)}×${Math.round(e.bbox.h)}`],
+      ['crop_ratio', Number(e.crop_ratio).toFixed(4)],
+      ['brand', e.brand||'—'], ['dino 指纹', (e.dino_fingerprint||'—').slice(0,16)],
+      ['clip 指纹', (e.clip_fingerprint||'—').slice(0,16)],
+      ['人工修正', e.is_manual_fixed? (e.reviewer||'是') : '否'],
+    ].map(([k,v])=>`<div class="kv"><span>${k}</span><b class="mono">${esc(v)}</b></div>`).join('');
+    say('元素 ' + id + ' 详情已取');
+    drawGraph(d);
+    renderHits((d.evidences||[]).map(hitRow));
+    S.evidences = d.evidences||[];
+    step();
+  }catch(e){ say('元素详情失败：'+e.message); }
+}
+
+// 证据行 → 命中列表行。缩略图用**命中候选**的图（后端 candidate_thumb_url），
+// 不是被查元素自己 —— 否则整屏都是同一张图，看不出"比中了一张外部素材"。
+function hitRow(ev){
+  return Object.assign({}, ev, {
+    matched: ev.element_id,
+    thumb_url: ev.candidate_thumb_url || ev.thumb_url || '',
+  });
+}
+
+function renderHits(rows){
+  const tb = $('hits').querySelector('tbody');
+  if(!rows.length){ tb.innerHTML = '<tr><td colspan="6" class="empty">该元素还没有检索证据（点上方「重新检索」）</td></tr>'; return; }
+  // 分栏：底库品牌参照在前（这一栏回答"比中了权利方哪张参照图"），
+  // 其余候选其次（回答"在哪里被查到了使用"）。两类候选法律含义不同，不混排。
+  const ref = rows.filter(h=>h.is_reference);
+  const lib = rows.filter(h=>!h.is_reference);
+  const group = (title, arr) => arr.length ? `<tr class="grp"><td colspan="6">${title}（${arr.length}）</td></tr>`
+                                            + arr.map(hitTr).join('') : '';
+  tb.innerHTML = (group('底库品牌参照命中', ref) || '<tr class="grp"><td colspan="6">底库参照未命中（本次候选池里没有比中的品牌参照）</td></tr>')
+               + group('其他来源命中', lib);
+}
+
+function hitTr(h){
+    const lv = (h.risk_level||'low').toLowerCase();
+    const cls = lv.startsWith('high')?'p-high':(lv.startsWith('manual')||lv.startsWith('mid')?'p-manual':'p-low');
+    return `<tr>
+      <td><img src="${h.thumb_url}" style="width:52px;height:52px;object-fit:contain;background:#0b0f16;border-radius:4px"/></td>
+      <td>${h.candidate_brand?`<b>${esc(h.candidate_brand)}</b><br>`:''}${esc(h.domain||h.source_url||'—')}<br><span class="mono">${esc(h.domain_type||'')}${h.is_reference?' · 底库参照':''}</span></td>
+      <td class="score">${Number(h.sim_global).toFixed(4)}<br><span class="mono">Σ ${Number(h.final_score).toFixed(4)}</span></td>
+      <td class="score">${Number(h.geo_inlier_ratio).toFixed(3)}<br><span class="mono">${h.feat_matches||0} 对</span></td>
+      <td><span class="pill ${cls}">${esc(h.risk_level)}</span>${h.watermark_hit?`<br><span class="mono">水印 ${esc(h.watermark_hit)}</span>`:''}</td>
+      <td style="max-width:280px">${esc((h.rationale||'').slice(0,180))}</td></tr>`;
+  }).join('');
+}
+
+const RING = {Element:.5, Source:.34, License:.16};   // 三层环：元素在中心，来源在中环，许可在内环
+const NCOL = {Element:'#58a6ff', Source:'#bc8cff', License:'#d29922'};
+
+function drawGraph(d){
+  const cv = $('gcanvas'), ctx = cv.getContext('2d');
+  const W = cv.width = cv.clientWidth * devicePixelRatio, H = cv.height = cv.clientHeight * devicePixelRatio;
+  ctx.clearRect(0,0,W,H);
+  const all = ((d.subgraph && d.subgraph.nodes) || []).slice();
+  const edges = (d.subgraph && d.subgraph.edges) || [];
+  const self = {id:d.element.element_id, label:'Element', title:d.element.category, self:true,
+                url:d.element.rgba_url};
+  // Source 只留前 10 个：环上挤 60 个节点等于没有信息，取证画面要能读
+  const srcs = all.filter(n=>n.label==='Source').slice(0,10);
+  const licKeys = [...new Set(srcs.map(n=>n.title).filter(Boolean))].slice(0,4);
+  const items = [self].concat(
+    srcs.map((n,i)=>({...n, x:.5+Math.cos(i/srcs.length*6.283-1.571)*RING.Source,
+                       y:.5+Math.sin(i/srcs.length*6.283-1.571)*RING.Source*.92})),
+    licKeys.map((k,i)=>({id:k, label:'License', title:k,
+                       x:.5+Math.cos(i/Math.max(1,licKeys.length)*6.283-1.571)*RING.License,
+                       y:.5+Math.sin(i/Math.max(1,licKeys.length)*6.283-1.571)*RING.License*.92})));
+  const R = n => (n.self?38:(n.label==='Source'?26:19))*devicePixelRatio;
+  const byId = Object.fromEntries(items.map(n=>[n.id,n]));
+  ctx.lineWidth = devicePixelRatio;
+  edges.forEach(e=>{ const a=byId[e.src], b=byId[e.dst]; if(!a||!b) return;
+    ctx.strokeStyle = e.type==='FROM_SOURCE' ? 'rgba(188,140,255,.5)' : 'rgba(210,153,34,.45)';
+    ctx.beginPath(); ctx.moveTo(a.x*W,a.y*H); ctx.lineTo(b.x*W,b.y*H); ctx.stroke(); });
+  items.forEach(n=>{
+    const r = R(n);
+    ctx.save(); ctx.beginPath(); ctx.arc(n.x*W,n.y*H,r,0,7); ctx.closePath(); ctx.clip();
+    ctx.fillStyle = '#111722'; ctx.fillRect(n.x*W-r,n.y*H-r,r*2,r*2);
+    if(n.url || n.label==='Element'){
+      const im = new Image(); im.onload = ()=>{ try{ ctx.drawImage(im, n.x*W-r, n.y*H-r, r*2, r*2); }catch(_){} };
+      im.src = n.url || ('/ui/image?element_id='+encodeURIComponent(n.id)+'&which=rgba');
+    }
+    ctx.restore();
+    ctx.beginPath(); ctx.arc(n.x*W,n.y*H,r,0,7);
+    ctx.strokeStyle = n.self ? NCOL.Element : (NCOL[n.label]||'#39414f');
+    ctx.lineWidth = (n.self?2.5:1.2)*devicePixelRatio; ctx.stroke();
+    ctx.fillStyle = '#8b949e'; ctx.font = `${11*devicePixelRatio}px sans-serif`; ctx.textAlign='center';
+    ctx.fillText(String(n.title||n.label||'').slice(0,18), n.x*W, n.y*H+r+13*devicePixelRatio);
+  });
+  const total = all.filter(n=>n.label==='Source').length;
+  $('gnote').textContent = `中心=选中元素(真实RGBA) · 中环=来源(${total} 条，画面只画前 ${srcs.length}) · 内环=许可 · `
+    + ((d.subgraph&&d.subgraph.note) || d.subgraph_note || '');
+}
+
+$('btn-search').onclick = async ()=>{
+  if(!S.element) return;
+  $('btn-search').disabled = true;
+  try{
+    say('POST /retrieval/search element_id=' + S.element);
+    const d = await post('/retrieval/search', {element_id:S.element, enable_agent:false});
+    say(`比对 ${d.compare_count} 条 · 灰色带=${d.in_gray_band} · 引擎=${d.agent_engine}`);
+    // hits 就是 Evidence 结构（字段名与 core.contracts.Evidence 一致，无需再猜）
+    // 缩略图用**命中候选**的图（candidate_thumbnail_key），不是被查元素自己 ——
+    // 否则画面读起来像"自己和自己长得像"，取证链就假了
+    const rows = (d.hits||[]).map(h=>Object.assign({}, h, {
+      thumb_url: h.candidate_thumbnail_key
+        ? ('/ui/thumb?key=' + encodeURIComponent(h.candidate_thumbnail_key))
+        : ('/ui/image?element_id=' + encodeURIComponent(h.element_id) + '&which=rgba'),
+    }));
+    renderHits(rows); S.evidences = rows; step();
+  }catch(e){ say('检索失败：'+e.message); }
+  $('btn-search').disabled = false;
+};
+
+$('btn-agent').onclick = async ()=>{
+  if(!S.element) return;
+  $('btn-agent').disabled = true;
+  try{
+    say('POST /agent/tasks（整元素委托，后台任务）');
+    const t = await post('/agent/tasks', {element_id:S.element});
+    say('task_id=' + t.task_id + ' 等待结果…');
+    const w = await post('/agent/tasks/wait', {task_id:t.task_id, timeout:120});
+    say('任务状态：' + (w.state||w.status||'unknown'));
+    const d = await get('/ui/element/'+encodeURIComponent(S.element));
+    renderHits((d.evidences||[]).map(hitRow)); drawGraph(d); S.evidences = d.evidences||[]; step();
+    say('工具序列见 /retrieval/trace/' + S.element);
+  }catch(e){ say('Agent 任务失败：'+e.message); }
+  $('btn-agent').disabled = false;
+};
+
+$('btn-upload').onclick = async ()=>{
+  const f = $('file').files[0]; if(!f) return;
+  const fd = new FormData(); fd.append('file', f); fd.append('name', f.name.replace(/\.zip$/i,''));
+  fd.append('enable_agent', 'true');
+  $('btn-upload').disabled = true; say('上传并跑完整链路（ZIP → 分解 → 入库 → 检索 → 定级）…');
+  try{
+    const r = await fetch(API+'/batch/upload',{method:'POST',body:fd});
+    const j = await r.json(); if(!j.isSuccess) throw new Error(j.errorMessage);
+    const bid = (j.data&&j.data.batch_id)||'';
+    say('完成，batch_id=' + bid);
+    await boot(); if(bid){ $('sel-batch').value = bid; S.batch = bid; await loadBatch(); }
+  }catch(e){ say('上传失败：'+e.message); }
+  $('btn-upload').disabled = !$('file').files.length;
+};
+$('file').onchange = ()=>{ $('btn-upload').disabled = !$('file').files.length; };
+$('sel-batch').onchange = loadBatch;
+$('show-mask').onchange = drawBoxes;
+window.onresize = ()=>{ if(S.element) pickElement(S.element); else drawBoxes(); };
+boot();
+</script>
+</body>
+</html>
