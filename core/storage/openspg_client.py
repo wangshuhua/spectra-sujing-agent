@@ -220,6 +220,27 @@ class GraphGateway:
                         "src": e["src"], "dst": e["dst"]})
         return out
 
+    def iter_nodes(self, label: str) -> List[dict]:
+        """按类型全量列举节点（离线回填/巡检用；返回属性 + `id`）。
+
+        ★ 为什么要在网关上开这个方法而不是让脚本裸 SQL 扫 kg_node：
+          `SELECT ... FROM kg_node` 只认 PG/SQLite 那本账，打在 mock 后端上会
+          静默返回 0 行 —— 于是"回填脚本跑完 0 条"既可能是真的没有缺口，
+          也可能只是读错了账。换后端必须换读取路径，语义不能变。
+        """
+        if self.backend == "openspg":
+            rows = self.query(f"MATCH (n:{label}) RETURN n")
+            return [dict(r.get("n") or {}, id=(r.get("n") or {}).get(self._id_field(label)))
+                    for r in rows]
+        pg = self._pg()
+        if pg is not None:
+            return pg.iter_nodes(label)
+        return [dict(props, id=nid) for nid, props in self._nodes.get(label, {}).items()]
+
+    def _id_field(self, label: str) -> str:
+        spec = NODE_TYPES.get(label) or {}
+        return str(spec.get("id_field", ""))
+
     def _label_of(self, node_id: str) -> str:
         """内存图里按 id 反查 label（与 pg 路线 LEFT JOIN kg_node 得到的字段同名同义）。"""
         for label, items in self._nodes.items():

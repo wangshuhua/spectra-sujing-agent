@@ -25,6 +25,10 @@ _PROVENANCE_PROPS = [
     {"name": "kg_run_id", "type": "str", "desc": "一次端到端跑的 id"},
     {"name": "batch_id", "type": "str", "desc": "批次 id"},
     {"name": "created_ts", "type": "long", "desc": "写入时间戳（epoch 秒）"},
+    # 离线回填脚本（scripts/91）与主链路写入的区分标记。
+    # ★ 不登记就会撞上 R4-1：写入前核对把 recon_by 剥掉 → 回填的边与链路写的边在账上
+    #   长得一模一样，事后无法区分/回滚某一类边。所以它必须是 schema 的一等属性。
+    {"name": "recon_by", "type": "str", "desc": "离线回填来源脚本；主链路写入不带此字段"},
 ]
 
 NODE_TYPES: Dict[str, Dict[str, object]] = {
@@ -62,6 +66,9 @@ NODE_TYPES: Dict[str, Dict[str, object]] = {
             {"name": "scope", "type": "str", "desc": "许可范围文字（投放场景约束）"},
             {"name": "is_editorial_only", "type": "bool", "desc": "仅编辑用途"},
             {"name": "territory", "type": "str", "desc": "地域范围"},
+            # 离线回填的许可缺口节点需要写明"这条缺口是怎么得出来的"。
+            # 不登记 → 被 R4-1 剥掉 → 节点上只剩一句结论没有依据，等于给法务看不可核对的断言。
+            {"name": "note", "type": "str", "desc": "该节点结论的推导依据/口径说明（可核对用）"},
         ] + _PROVENANCE_PROPS,
     },
     "Material": {

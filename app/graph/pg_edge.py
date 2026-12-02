@@ -211,6 +211,25 @@ def neighbors(node_id: str, edge_type: str, direction: str = "out", limit: int =
         s.close()
 
 
+def iter_nodes(label: str) -> List[Dict[str, object]]:
+    """按类型全量列举节点属性（离线回填用）。返回 [{...props, id}]。"""
+    s = NoFilterSession()
+    try:
+        rows = s.execute(text(f"SELECT node_id, {_props_col()} FROM kg_node WHERE label=:l"),
+                         {"l": label}).fetchall()
+        out: List[Dict[str, object]] = []
+        for nid, raw in rows:
+            props = json.loads(raw or "{}")
+            props["id"] = nid
+            out.append(props)
+        return out
+    except Exception as exc:
+        logger.warning("kg_node 列举失败：%s", exc)
+        return []
+    finally:
+        s.close()
+
+
 def count_nodes() -> Dict[str, int]:
     s = NoFilterSession()
     try:

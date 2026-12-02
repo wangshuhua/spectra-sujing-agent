@@ -94,6 +94,14 @@
   canvas{width:100%;height:340px;display:block}
   .chk{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--dim);margin-top:10px}
   .chk input{width:auto}
+  /* 需求硬要求：工具显著位置须标注免责口径。放在页头常驻 + 页脚重复，
+     不依赖任何面板是否滚动到可视区（放卡片里会被当成一句说明文字漏看）。 */
+  .legal{background:#2a2213;border:1px solid #5b4413;color:#e3b341;border-radius:8px;
+    padding:8px 12px;font-size:12px;line-height:1.6;margin:0 0 12px}
+  .legal b{color:#f0c674}
+  header .legal-chip{background:#2a2213;border-color:#5b4413;color:#e3b341}
+  footer{max-width:1680px;margin:0 auto;padding:0 20px 28px}
+  .exports{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 </style>
 </head>
 <body>
@@ -105,8 +113,14 @@
   <span class="badge" id="b-vector">向量 —</span>
   <span class="badge" id="b-graph">图谱 —</span>
   <span class="badge" id="b-models">模型 —</span>
+  <span class="badge legal-chip">风险筛查辅助 · 非法律意见</span>
 </header>
 <main>
+  <div class="legal">
+    <b>本工具为风险筛查辅助，不构成法律意见，最终侵权认定需法务确认。</b>
+    下列相似度、几何一致率与风险等级均为技术证据，供人工复核定位来源使用；
+    是否构成侵权以权利人主张与法务判断为准。
+  </div>
   <div class="steps" id="steps"></div>
 
   <div class="row top">
@@ -162,8 +176,43 @@
       </div>
     </div>
   </div>
+  <div class="card" style="margin-top:14px">
+    <h2>⑤ 元素图谱推理 <span class="hint">图谱的价值在复用：同源 / 许可缺口 / 第三方水印 / 改判判例</span></h2>
+    <div class="bd">
+      <div class="exports">
+        <button class="primary rsn" data-name="跨批次同源" disabled>跨批次同源</button>
+        <button class="rsn" data-name="许可范围缺口" disabled>许可范围缺口</button>
+        <button class="rsn" data-name="水印残留即第三方证据" disabled>水印残留即第三方证据</button>
+        <button class="rsn" data-name="改判回写为判例" disabled>改判回写为判例</button>
+        <span class="mono" id="rsn-note">选中左侧元素后可运行推理</span>
+      </div>
+      <div class="scroll" style="margin-top:10px;max-height:300px"><table id="rsn">
+        <thead><tr><th>同源元素</th><th>所属批次</th><th>许可/依据</th><th>结论</th></tr></thead>
+        <tbody></tbody></table></div>
+    </div>
+  </div>
   <div class="note" id="honest"></div>
+
+  <div class="card" style="margin-top:14px">
+    <h2>⑥ 批量风险报告导出 <span class="hint">CSV 含文件名/风险等级/可疑元素/来源链接，供法务复核</span></h2>
+    <div class="bd">
+      <div class="exports">
+        <button id="btn-csv">导出本批次证据清单 CSV</button>
+        <button id="btn-csv-agent">导出 Agent 处置留痕 CSV</button>
+        <button id="btn-json">导出批次报告 JSON</button>
+        <button id="btn-all">一次导出全部三件</button>
+        <span class="mono" id="export-note">未选择批次</span>
+      </div>
+    </div>
+  </div>
 </main>
+
+<footer>
+  <div class="legal">
+    <b>免责提示：</b>本工具为风险筛查辅助，不构成法律意见，最终侵权认定需法务确认。
+    工具仅还原"该元素与某公开来源高度相似"这一技术事实，不判断授权状态与侵权责任。
+  </div>
+</footer>
 
 <script>
 const API = location.origin;
@@ -271,6 +320,9 @@ async function pickElement(id){
   $('elems').querySelectorAll('.elem').forEach(el=>el.classList.toggle('sel', el.dataset.id===id));
   drawBoxes();
   $('btn-search').disabled = $('btn-agent').disabled = false;
+  $('rsn').querySelector('tbody').innerHTML = '';
+  $('rsn-note').textContent = '选中元素：' + id.slice(0, 14) + '… 可运行推理';
+  document.querySelectorAll('.rsn').forEach(b => b.disabled = false);
   try{
     const d = await get('/ui/element/'+encodeURIComponent(id));
     const e = d.element;
@@ -322,7 +374,6 @@ function hitTr(h){
       <td class="score">${Number(h.geo_inlier_ratio).toFixed(3)}<br><span class="mono">${h.feat_matches||0} 对</span></td>
       <td><span class="pill ${cls}">${esc(h.risk_level)}</span>${h.watermark_hit?`<br><span class="mono">水印 ${esc(h.watermark_hit)}</span>`:''}</td>
       <td style="max-width:280px">${esc((h.rationale||'').slice(0,180))}</td></tr>`;
-  }).join('');
 }
 
 const RING = {Element:.5, Source:.34, License:.16};   // 三层环：元素在中心，来源在中环，许可在内环
@@ -453,6 +504,95 @@ $('btn-upload').onclick = async ()=>{
   $('btn-upload').disabled = !$('file').files.length;
 };
 $('file').onchange = ()=>{ $('btn-upload').disabled = !$('file').files.length; };
+
+// ── ⑤ 图谱推理 ────────────────────────────────────────────────────────────
+// 四条推理共用一个出口：POST /graph/reasoning/{中文名}（中文名要 URL-encode）。
+// 同源那一栏特意把对端元素的**真实 RGBA 图**画出来：这一屏要回答的是
+// "同一个视觉资产在别的批次里也出现过"，只给 uuid 就退化成日志，看不出复用。
+async function runReasoning(name){
+  if(!S.element){ say('请先选择元素'); return; }
+  const tb = $('rsn').querySelector('tbody');
+  const note = $('rsn-note');
+  note.textContent = `运行「${name}」…`;
+  tb.innerHTML = '';
+  try{
+    const d = await post('/graph/reasoning/' + encodeURIComponent(name), {element_id:S.element});
+    const rows = d.rows || [];
+    note.textContent = `「${name}」→ ${d.total} 条（元素 ${S.element.slice(0,14)}…）`;
+    if(!rows.length){
+      tb.innerHTML = `<tr><td colspan="4" class="empty">该元素在「${esc(name)}」上没有命中`
+                   + `（判据不成立，不是查询失败）</td></tr>`;
+      return;
+    }
+    tb.innerHTML = rows.map(r => {
+      const pic = r.element_id && String(r.element_id).startsWith('e_')
+        ? `<img src="/ui/image?element_id=${encodeURIComponent(r.element_id)}&which=rgba"
+               style="width:56px;height:56px;object-fit:contain;background:#0b0f16;border-radius:4px"/>`
+        : '<span class="mono">—</span>';
+      const src = r.source_url
+        ? `<a href="${esc(r.source_url)}" target="_blank" rel="noreferrer">${esc(r.source_url)}</a>`
+        : '<span class="mono">—</span>';
+      return `<tr>
+        <td>${pic}<div class="mono">${esc(String(r.element_id||'').slice(0,18))}</div></td>
+        <td class="mono">${esc(r.batch_id || r.same_origin_batch_id || '—')}</td>
+        <td class="mono">${esc(r.license_type || '')}${r.scope?' · '+esc(r.scope):''}`
+          + `${(r.uncovered_scope&&r.uncovered_scope.length)?' 缺口:'+esc(r.uncovered_scope.join(',')):''}</td>
+        <td>${src}<div class="mono">${esc(r.rationale || r.note || (r.same_origin?'同源复用（向量 COSINE ≥ 高风险阈值）':''))}</div></td>
+      </tr>`;
+    }).join('');
+  }catch(e){
+    // 图数据不完整（悬空边）会走到这里 —— 必须显式报错，不能显示"没有命中"
+    note.textContent = `「${name}」执行失败：${e.message}`;
+    tb.innerHTML = `<tr><td colspan="4" class="empty" style="color:#f85149">`
+                 + `执行失败（非"无命中"）：${esc(e.message)}</td></tr>`;
+    say(`推理「${name}」失败：${e.message}`);
+  }
+}
+document.querySelectorAll('.rsn').forEach(b => b.onclick = ()=>runReasoning(b.dataset.name));
+
+// ── ⑥ 批量报告导出（需求：批量上传 → 导出 CSV 风险清单）───────────────────
+// 走服务端 /risk/export 生成文件、再 /risk/download 取回：
+// 浏览器端拼 CSV 会让"界面看到的"和"法务拿到的"是两份东西，口径不可核对。
+const EXPORTS = {csv:'/risk/download?kind=evidence_csv',
+                 agent:'/risk/download?kind=agent_trace_csv',
+                 json:'/risk/download?kind=report_json'};
+async function download(kind, label){
+  if(!S.batch){ say('请先选择批次'); return; }
+  const note = $('export-note');
+  note.textContent = `生成${label}…`;
+  try{
+    // 服务端契约是 kinds 数组（POST /risk/export），这里只重生 requested 那一种
+    const ex = await post('/risk/export', {batch_id:S.batch, kinds:[kind]});
+    const key = (ex && ex.exports && ex.exports[kind]) || '';
+    if(!key) throw new Error('服务端未登记该产物（导出未落报告桶）');
+    const r = await fetch(API+EXPORTS[kind] + '&batch_id=' + encodeURIComponent(S.batch));
+    if(!r.ok) throw new Error('下载失败 HTTP '+r.status);
+    const ct = r.headers.get('content-type') || '';
+    if(ct.includes('application/json') && kind.endsWith('csv')){
+      // 服务端把失败包成 {isSuccess:false} 且 HTTP 200 —— 不看 content-type 会存下一个假 CSV
+      const j = await r.json();
+      throw new Error(j.errorMessage || '导出返回失败但未给原因');
+    }
+    const blob = await r.blob();
+    if(!blob.size) throw new Error('导出文件为空');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${S.batch}_${kind}.${kind==='report_json'?'json':'csv'}`;
+    a.click(); URL.revokeObjectURL(a.href);
+    note.textContent = `${label} 已导出 ${blob.size.toLocaleString()} 字节 · 批次 ${S.batch}`;
+    say(`${label} 导出完成（${blob.size.toLocaleString()} 字节）`);
+  }catch(e){
+    note.textContent = `${label} 导出失败：${e.message}`;
+    say(`${label} 导出失败：${e.message}`);
+  }
+}
+$('btn-csv').onclick = ()=>download('evidence_csv','证据清单 CSV');
+$('btn-csv-agent').onclick = ()=>download('agent_trace_csv','Agent 留痕 CSV');
+$('btn-json').onclick = ()=>download('report_json','批次报告 JSON');
+$('btn-all').onclick = async ()=>{
+  for(const [k,l] of [['evidence_csv','证据清单 CSV'],['agent_trace_csv','Agent 留痕 CSV'],['report_json','批次报告 JSON']])
+    await download(k,l);
+};
 $('sel-batch').onchange = loadBatch;
 $('show-mask').onchange = drawBoxes;
 window.onresize = ()=>{ if(S.element) pickElement(S.element); else drawBoxes(); };
